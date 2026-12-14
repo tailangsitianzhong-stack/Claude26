@@ -19,13 +19,17 @@ const SAFE_START = 110;
 
 export interface CoursePoint { x: number; y: number; z: number; psi: number }
 
-export type FeatureType = 'log' | 'rock' | 'ramp' | 'pit';
+export type FeatureType = 'log' | 'rock' | 'ramp' | 'pit' | 'tree' | 'car';
 export interface Feature {
   type: FeatureType;
-  s: number;      // start distance (ramp/pit: first row), or centre for log/rock
-  len: number;    // along-road length (ramp/pit), thickness (log) or radius (rock)
-  d0: number; d1: number; // lateral extent (logs); rocks use d0 as centre
+  s: number;      // start distance (ramp/pit: first row), or centre for log/rock/tree; car: where it is triggered
+  len: number;    // along-road length (ramp/pit), thickness (log), radius (rock), trunk length (tree), speed (car)
+  d0: number; d1: number; // lateral extent (logs); rocks use d0 as centre; tree: base d0, tip d1; car: lane d0
 }
+/** Roadside trees that fall across the road, and oncoming cars: none before these distances. */
+export const TREE_START = 260, CAR_START = 320;
+/** A car starts this far ahead of its trigger point and drives up the road toward the rider. */
+export const CAR_AHEAD = 230;
 export enum Kind { None = 0, Ramp = 1, Pit = 2 }
 export interface ChunkInfo { features: Feature[]; rowH: Float32Array; rowKind: Uint8Array }
 
@@ -132,10 +136,44 @@ export class Course {
         addPit(slotRow + 7);
       }
     }
+    this.extraHazards(idx, s0, features);
     info = { features, rowH, rowKind };
     this.infos.set(idx, info);
     if (this.infos.size > 64) this.infos.delete(this.infos.keys().next().value as number);
     return info;
+  }
+
+  /**
+   * Falling trees and oncoming cars come from their own random stream, so adding them did not move the
+   * older hazards. A tree only goes where nothing else is within 8 m; cars can only start in every
+   * fifth chunk, so they are at least ~240 m apart.
+   */
+  private extraHazards(idx: number, s0: number, features: Feature[]): void {
+    const rng = mulberry32(this.seed * 7177 + idx * 1543 + 99);
+    const treeRoll = rng(), treeSide = rng(), treeRow = rng(), carRoll = rng(), carLane = rng(), carSpeed = rng();
+    const goalOk = (s: number, margin: number) => this.goal === null || s < this.goal - margin;
+    // tree: first spot in the middle of the chunk with 6 m of clear road on both sides
+    const treeP = Math.min(0.4, 0.2 + s0 / 12000);
+    if (treeRoll < treeP) {
+      const clear = (ts: number) => features.every((f) => f.s + (f.type === 'ramp' || f.type === 'pit' ? f.len : 0) < ts - 6.5 || f.s > ts + 6.5);
+      const start = Math.floor(treeRow * 3);
+      for (let k = 0; k < 7; k++) {
+        const ts = s0 + (10 + ((start + k) % 7)) * STEP + 1;
+        if (ts < TREE_START || !goalOk(ts, 40) || !clear(ts)) continue;
+        const side = treeSide < 0.5 ? -1 : 1, len = 6.6;
+        const base = side * (ROAD_HALF + 1.6);
+        features.push({ type: 'tree', s: ts, len, d0: base, d1: base - side * len });
+        break;
+      }
+    }
+    // car
+    const phase = (this.seed >>> 3) % 5;
+    const cs = s0 + 8 * STEP;
+    if (idx % 5 === phase && cs >= CAR_START && carRoll < Math.min(0.75, 0.4 + s0 / 8000) && goalOk(cs + CAR_AHEAD, 60)) {
+      // most cars keep to their own lane (rider's right); some wander over the centre line
+      const lane = carLane < 0.7 ? 1.5 : carLane < 0.9 ? 0.6 : -0.2;
+      features.push({ type: 'car', s: cs, len: 9 + carSpeed * 5, d0: lane, d1: lane });
+    }
   }
 
   /** Extra height from ramps/pits at distance s (interpolated between rows, exactly like the mesh). */

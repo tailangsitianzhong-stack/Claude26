@@ -3,6 +3,7 @@ import { Engine, StyleId, loadSettings } from './audio/engine';
 import { Music, MusicMode } from './audio/music';
 import { Ride } from './audio/ride';
 import { GhostVoices } from './audio/ghostvoices';
+import { HazardSfx } from './audio/hazardsfx';
 import { STYLES, STYLE_IDS } from './audio/songs';
 
 /**
@@ -67,6 +68,9 @@ app.innerHTML = `
     <button data-fx="jump">ジャンプ</button><button data-fx="land">着地</button><button data-fx="crash">転倒</button>
     <button data-fx="fall">落下</button><button data-fx="nice">ナイス</button><button data-fx="beep">ピッ</button><button data-fx="go">GO</button>
   </fieldset>
+  <fieldset><legend>お邪魔ギミック</legend>
+    <button data-fx="tree">倒れる木</button><button data-fx="car">対向車が通過</button><button data-fx="horn">クラクション</button>
+  </fieldset>
   <fieldset><legend>音量</legend>
     <label><span>BGM</span><input id="mv" type="range" min="0" max="100" value="70" /></label>
     <label><span>効果音</span><input id="sv" type="range" min="0" max="100" value="90" /></label>
@@ -80,7 +84,8 @@ app.innerHTML = `
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const settings = loadSettings();
 let style: StyleId = settings.style;
-let ctx: AudioContext | null = null, e!: Engine, music!: Music, ride!: Ride, gv!: GhostVoices;
+let ctx: AudioContext | null = null, e!: Engine, music!: Music, ride!: Ride, gv!: GhostVoices, hz!: HazardSfx;
+let carT = -1;
 const st = { v: 12, d: 0, pedalling: false, riding: true, strain: 0, air: false, s: 0, ghost: -1 };
 
 function boot(): void {
@@ -91,6 +96,7 @@ function boot(): void {
   music.onSection = (n) => { $('now').textContent = `${STYLES[style].label} · ${n}`; };
   ride = new Ride(e); ride.start(ctx.currentTime);
   gv = new GhostVoices(e);
+  hz = new HazardSfx(e);
   let last = ctx.currentTime;
   setInterval(() => {
     const t = ctx!.currentTime, dt = Math.max(0, t - last); last = t;
@@ -99,6 +105,13 @@ function boot(): void {
     music.scheduleUntil(t + 0.15, t);
     st.s += (st.riding ? st.v : 0) * dt;
     ride.update(t, dt, { v: st.riding ? st.v : 0, d: st.d, s: st.s, alive: st.riding, grounded: !st.air, pedalling: st.pedalling, cadence: Math.min(1.7, 0.45 + st.v * 0.09), strain: st.strain });
+    if (carT >= 0) {
+      // car drives past on the right at 11 m/s while we ride at the set speed
+      carT += dt;
+      const rel = 11 + (st.riding ? st.v : 0), z = -160 + carT * rel;
+      hz.cars(t, [{ id: 1, x: 2.5, y: -0.6, z, speed: 11, radial: z < 0 ? rel : -rel }]);
+      if (z > 60) { carT = -1; hz.stop(t); }
+    }
     if (st.ghost >= 0) {
       st.ghost += dt;
       const z = 25 - st.ghost * 12;
@@ -153,6 +166,9 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-fx]')) b.onc
     case 'nice': ride.nice(t); break;
     case 'beep': ride.count(t, 1); break;
     case 'go': ride.count(t, 0); break;
+    case 'tree': hz.treeWarn(t, 1); hz.treeFall(t + 0.6, 1); hz.treeLand(t + 1.6, 1); break;
+    case 'car': carT = 0; break;
+    case 'horn': hz.horn(t, 1); break;
   }
 };
 const vols = () => { if (ctx) e.setLevels({ ...settings, muted: false, music: Number($<HTMLInputElement>('mv').value) / 100, sfx: Number($<HTMLInputElement>('sv').value) / 100 }, ctx.currentTime); };

@@ -2,9 +2,10 @@ import { Engine, AudioSettings, StyleId, loadSettings, saveSettings } from './en
 import { Music } from './music';
 import { Ride, RideState } from './ride';
 import { GhostVoices, GhostSound } from './ghostvoices';
+import { HazardSfx, CarSound } from './hazardsfx';
 import { STYLES, STYLE_IDS } from './songs';
 
-export type { StyleId, AudioSettings, RideState, GhostSound };
+export type { StyleId, AudioSettings, RideState, GhostSound, CarSound };
 export { STYLES, STYLE_IDS };
 
 /** The scene the music should follow. */
@@ -20,6 +21,7 @@ export class Sfx {
   private music!: Music;
   private ride!: Ride;
   private ghostV!: GhostVoices;
+  private hz!: HazardSfx;
   private timer = 0;
   readonly settings: AudioSettings = loadSettings();
   private scene: Scene = 'menu';
@@ -37,6 +39,7 @@ export class Sfx {
     this.ride = new Ride(this.e);
     this.ride.start(ctx.currentTime);
     this.ghostV = new GhostVoices(this.e);
+    this.hz = new HazardSfx(this.e);
     this.music.go(this.scene === 'race' ? 'race' : 'calm', ctx.currentTime + 0.05);
     const tick = () => { if (ctx.state === 'running') this.music.scheduleUntil(ctx.currentTime + 0.15, ctx.currentTime); };
     this.timer = window.setInterval(tick, 25);
@@ -65,7 +68,7 @@ export class Sfx {
     if (s === this.scene && !(s === 'race' && this.music?.mode !== 'race')) return;
     this.scene = s;
     if (this.ctx) this.music.go(s === 'race' ? 'race' : 'calm', this.t + 0.02);
-    if (this.ctx && s === 'menu') this.ghostV.stop(this.t);
+    if (this.ctx && s === 'menu') { this.ghostV.stop(this.t); this.hz.stop(this.t); }
   }
   /** Countdown of `secs` seconds; the song starts on GO. */
   countdown(secs: number): void { this.scene = 'race'; if (this.ctx) this.music.count(this.t + 0.02, secs); }
@@ -82,6 +85,15 @@ export class Sfx {
     this.music.setAir(air && st.alive, t);
   }
   ghosts(list: GhostSound[]): void { if (this.ctx) this.ghostV.update(this.t, list); }
+  cars(list: CarSound[]): void { if (this.ctx) this.hz.cars(this.t, list); }
+  horn(id: number): void { if (this.ctx) this.hz.horn(this.t, id); }
+  /** Falling tree sounds; vol from distance (0..1). */
+  tree(stage: 'warn' | 'fall' | 'land', vol: number): void {
+    if (!this.ctx || vol <= 0.01) return;
+    if (stage === 'warn') this.hz.treeWarn(this.t, vol);
+    else if (stage === 'fall') this.hz.treeFall(this.t, vol);
+    else this.hz.treeLand(this.t, vol);
+  }
 
   jump(v: number): void { if (this.ctx) this.ride.jump(this.t, v); }
   land(hard: number): void { if (this.ctx) this.ride.land(this.t, hard); }
