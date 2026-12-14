@@ -6,6 +6,8 @@ import { Input } from './input';
 import { Sfx } from './audio';
 import { LobbyClient, Net, sampleSnaps } from './net';
 import { Ghosts, hueOf } from './ghosts';
+import { RiderModel } from './rider';
+import { FpvRig } from './fpv';
 import { FLAG_AIR, FLAG_ALIVE, GOAL_M, Result } from '../shared/protocol';
 import { FOG_COLOR, makeGoalGate, makeMountains, makeSky } from './backdrop';
 
@@ -43,21 +45,13 @@ const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 340);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
-// first-person handlebar
-const bars = new THREE.Group();
-const dark = new THREE.MeshLambertMaterial({ color: 0x23262b, flatShading: true });
-const bar = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.025, 0.025), dark);
-const stem = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.3), dark);
-stem.position.set(0, -0.01, 0.12);
-for (const x of [-0.25, 0.25]) {
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.1, 6), new THREE.MeshLambertMaterial({ color: 0xff7a2f }));
-  grip.rotation.z = Math.PI / 2;
-  grip.position.set(x, 0, 0);
-  bars.add(grip);
-}
-bars.add(bar, stem);
-bars.position.set(0, -0.5, -0.8);
-camera.add(bars);
+// first person: bars + gloved hands/forearms; ?cam=3 shows a third-person view of your own rider (debugging)
+const thirdPerson = params.get('cam') === '3';
+const fpv = new FpvRig(0.07);
+camera.add(fpv.group);
+const selfModel = new RiderModel(0.07);
+selfModel.group.visible = thirdPerson;
+scene.add(selfModel.group);
 
 const mountains = makeMountains(1);
 scene.add(mountains);
@@ -393,7 +387,7 @@ function frame(now: number) {
     const yaw = Math.atan2(Math.sin(player.psi - road.psi), Math.cos(player.psi - road.psi));
     const h = player.y - course.groundY(player.s, player.d);
     if (riding || phase === 'count') net.sendState(now, [player.s, player.d, h, yaw, player.lean, player.v, (player.alive ? FLAG_ALIVE : 0) | (player.grounded ? 0 : FLAG_AIR)]);
-    ghosts.update(net.peers, course, world.origin, now);
+    ghosts.update(net.peers, course, world.origin, now, camera.position);
     $('net').textContent = net.status === 'online' ? `ONLINE · ${net.peers.size + 1}人` : '接続中…';
     if (mode === 'race' && (phase === 'play' || phase === 'finished' || phase === 'count')) updateRaceHud(now);
   }
@@ -432,8 +426,18 @@ function frame(now: number) {
   camera.rotation.y = -pose.heading;
   camera.rotation.x = pitch;
   camera.rotation.z = roll;
-  bars.rotation.y = -player.lean * 0.25;
-  bars.visible = player.alive;
+  fpv.update(player.lean, Math.sin(selfModel.crankPhase * 2) * Math.min(1, 2 / (1 + player.v / 6)), player.alive && !thirdPerson);
+  selfModel.group.position.set(pose.x - o.x, pose.y - o.y, pose.z - o.z);
+  selfModel.group.rotation.y = -pose.heading;
+  selfModel.group.rotation.z = player.alive ? -player.lean * 0.35 : (player.crashSide < 0 ? 1.4 : -1.4);
+  selfModel.update(dt, { speed: player.v, lean: player.lean, airborne: !player.grounded, alive: player.alive });
+  if (thirdPerson) {
+    const f = { x: Math.sin(pose.heading), z: -Math.cos(pose.heading) };
+    const back = params.has('side') ? 0.2 : 3.2, lat = params.has('side') ? 3.0 : 0.9;
+    camera.position.set(selfModel.group.position.x - f.x * back + Math.cos(pose.heading) * lat, selfModel.group.position.y + (params.has('side') ? 1.0 : 1.7), selfModel.group.position.z - f.z * back + Math.sin(pose.heading) * lat);
+    camera.lookAt(selfModel.group.position.x, selfModel.group.position.y + 0.85, selfModel.group.position.z);
+    camera.rotation.z = 0;
+  }
   const portrait = window.innerWidth / window.innerHeight < 1;
   camera.fov = (portrait ? 78 : 62) + shake * 6 + (player.grounded ? 0 : 3);
   camera.updateProjectionMatrix();
