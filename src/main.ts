@@ -9,6 +9,7 @@ import { LobbyClient, Net, sampleSnaps } from './net';
 import { Ghosts, hueOf } from './ghosts';
 import { RiderModel } from './rider';
 import { FpvRig } from './fpv';
+import { WindFx, windAmount } from './windfx';
 import { FLAG_AIR, FLAG_ALIVE, GOAL_M, Result } from '../shared/protocol';
 import { FOG_COLOR, makeGoalGate, makeMountains, makeSky } from './backdrop';
 
@@ -50,6 +51,9 @@ scene.add(camera);
 const thirdPerson = params.get('cam') === '3';
 const fpv = new FpvRig(0.07);
 camera.add(fpv.group);
+const windFx = new WindFx();
+camera.add(windFx.mesh);
+let lastHeading = 0;
 const selfModel = new RiderModel(0.07);
 selfModel.group.visible = thirdPerson;
 scene.add(selfModel.group);
@@ -303,6 +307,8 @@ if (debug) {
   });
 }
 
+let fovKick = 0;
+const speedFx = $('speedfx');
 const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vignette'), msg = $('msg');
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
@@ -437,9 +443,15 @@ function frame(now: number) {
   player.pose(pose);
   const o = world.origin; // floating origin: render relative to the current chunk
   bob += player.v * dt * 1.6;
-  const shake = Math.min(1, player.v / 22) * (player.grounded && player.alive ? 1 : 0);
+  const shake = Math.min(1, player.v / 27) * (player.grounded && player.alive ? 1 : 0);
   const eye = 1.45 - camDrop;
-  camera.position.set(pose.x - o.x, pose.y - o.y + eye + Math.sin(bob) * 0.015 * shake, pose.z - o.z);
+  // wind: streaks, wider view, a fine high-speed tremor
+  const gust = player.alive && riding ? windAmount(player.v) : 0;
+  const turnRate = dt > 0 ? Math.atan2(Math.sin(pose.heading - lastHeading), Math.cos(pose.heading - lastHeading)) / dt : 0;
+  lastHeading = pose.heading;
+  windFx.update(dt, player.v, turnRate, riding && player.alive && !thirdPerson);
+  const buzz = gust * (player.grounded ? 1 : 0.3);
+  camera.position.set(pose.x - o.x, pose.y - o.y + eye + Math.sin(bob) * 0.015 * shake + Math.sin(now * 0.071) * Math.sin(now * 0.053) * 0.006 * buzz, pose.z - o.z);
   mountains.position.set(camera.position.x, camera.position.y - 15, camera.position.z);
   goalGate.visible = mode === 'race';
   if (goalGate.visible) {
@@ -455,7 +467,7 @@ function frame(now: number) {
   if (!player.alive) camDrop += (1.0 - camDrop) * Math.min(1, dt * 3);
   camera.rotation.y = -pose.heading;
   camera.rotation.x = pitch;
-  camera.rotation.z = roll;
+  camera.rotation.z = roll + Math.sin(now * 0.047) * 0.0025 * buzz;
   fpv.update(player.lean, Math.sin(selfModel.crankPhase * 2) * Math.min(1, 2 / (1 + player.v / 6)), player.alive && !thirdPerson);
   selfModel.group.position.set(pose.x - o.x, pose.y - o.y, pose.z - o.z);
   selfModel.group.rotation.y = -pose.heading;
@@ -469,7 +481,9 @@ function frame(now: number) {
     camera.rotation.z = 0;
   }
   const portrait = window.innerWidth / window.innerHeight < 1;
-  camera.fov = (portrait ? 78 : 62) + shake * 6 + (player.grounded ? 0 : 3);
+  fovKick += (gust * 9 - fovKick) * Math.min(1, dt * 3);
+  camera.fov = (portrait ? 78 : 62) + shake * 6 + (player.grounded ? 0 : 3) + fovKick;
+  speedFx.style.opacity = String(gust * 0.9);
   camera.updateProjectionMatrix();
 
   renderer.render(scene, camera);

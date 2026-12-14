@@ -49,7 +49,7 @@ export class GhostVoices {
       const set = (p: AudioParam, x: number, tc = 0.05) => p.setTargetAtTime(x, t, tc);
       if (v.pan.positionX) { set(v.pan.positionX, g.x, 0.03); set(v.pan.positionY, g.y, 0.03); set(v.pan.positionZ, g.z, 0.03); }
       else (v.pan as unknown as { setPosition(x: number, y: number, z: number): void }).setPosition(g.x, g.y, g.z); // older Safari
-      const k = Math.min(1, g.v / 18), ground = g.alive && g.grounded ? 1 : 0;
+      const k = Math.min(1, g.v / 22), ground = g.alive && g.grounded ? 1 : 0;
       set(v.roll.gain, ground * (0.05 + 0.25 * k));
       set(v.rollF.frequency, 250 + 45 * g.v);
       v.hub.frequency.setTargetAtTime(Math.max(2, freehubRate(g.v)), t, 0.03);

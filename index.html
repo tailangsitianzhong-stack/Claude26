@@ -37,6 +37,8 @@
     #zones div.on { color: rgba(255,255,255,.7); background: rgba(255,255,255,.12); }
     #vignette { position: fixed; inset: 0; pointer-events: none; opacity: 0;
       background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.75) 100%); }
+    #speedfx { position: fixed; inset: 0; pointer-events: none; opacity: 0;
+      background: radial-gradient(ellipse 75% 60% at 50% 45%, rgba(235,245,255,0) 55%, rgba(235,245,255,.16) 80%, rgba(225,238,255,.34) 100%); }
     #msg { position: fixed; left: 0; right: 0; top: 30%; text-align: center; color: #fff; font-weight: 900; font-size: 30px;
       text-shadow: 0 2px 8px rgba(0,0,0,.6); pointer-events: none; opacity: 0; transition: opacity .15s; }
     #count { position: fixed; left: 0; right: 0; top: 28%; text-align: center; color: #fff; font-weight: 900; font-size: 96px;
@@ -72,6 +74,7 @@
   <div id="race" class="hidden"><div class="rank" id="rank"></div><div class="sub" id="raceSub"></div></div>
   <div id="bar" class="hidden"><span class="flag">🏁</span></div>
   <div id="zones"><div id="zl">◀</div><div id="zr">▶</div></div>
+  <div id="speedfx"></div>
   <div id="vignette"></div>
   <div id="msg"></div>
   <div id="count" class="hidden"></div>

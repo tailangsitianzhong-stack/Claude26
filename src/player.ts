@@ -1,13 +1,15 @@
 import { Course, CoursePoint, CHUNK_LEN } from './course';
 
+/** Overall pace. Speeds, turn rates and grip are scaled together so the course feels the same, only faster. */
+export const PACE = 1.25;
 export const tuning = {
-  slopeAccel: 38,     // m/s^2 per unit of slope (downhill pull)
-  drag: 0.0095,       // quadratic air drag => terminal speed ~ 19 m/s on an average slope
-  maxTurn: 1.0,       // rad/s heading rate at full lean
+  slopeAccel: 38 * PACE,            // m/s^2 per unit of slope (downhill pull)
+  drag: 0.0095 / PACE,              // quadratic air drag => terminal speed ~ 24 m/s on an average slope
+  maxTurn: 1.0 * PACE,              // rad/s heading rate at full lean
   leanBuild: 1.7,     // lean/s while holding a side
   leanDecay: 2.6,     // lean/s while released
   assist: 0.6,        // 0..1 how much of the road's own bend the rider follows automatically
-  gripLimit: 12,      // m/s^2 lateral acceleration before the rider falls (speed x turn rate)
+  gripLimit: 12 * PACE * PACE,      // m/s^2 lateral acceleration before the rider falls (speed x turn rate)
   gravity: 16,
   jumpSpeed: 6,
 };

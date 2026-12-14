@@ -78,7 +78,7 @@ export class Sfx {
     if (!this.ctx) return;
     const t = this.t;
     this.ride.update(t, dt, st);
-    this.music.setIntensity((st.v - 5) / 17);
+    this.music.setIntensity((st.v - 6) / 21);
     this.music.setAir(air && st.alive, t);
   }
   ghosts(list: GhostSound[]): void { if (this.ctx) this.ghostV.update(this.t, list); }

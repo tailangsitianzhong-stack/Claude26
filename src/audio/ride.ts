@@ -120,7 +120,7 @@ export class Ride {
     if (!this.started) return;
     const tc = 0.06;
     const v = s.alive ? s.v : 0;
-    const k = Math.min(1, v / 22);
+    const k = Math.min(1, v / 27);
     const ground = s.grounded && s.alive ? 1 : 0;
     const mix = surfaceMix(s.d);
     const set = (p: AudioParam, x: number, c = tc) => p.setTargetAtTime(x, t, c);
@@ -131,7 +131,7 @@ export class Ride {
     set(this.windHi.g.gain, 0.12 * k * k * k, 0.12);
 
     // tyre on tarmac: soft roar + low rumble
-    const roll = ground * Math.min(1, v / 14);
+    const roll = ground * Math.min(1, v / 17);
     set(this.roll.g.gain, roll * (0.1 * mix.road + 0.05 * mix.gravel));
     set(this.roll.f.frequency, 250 + 45 * v);
     set(this.rumble.g.gain, roll * (0.25 + 0.35 * mix.gravel + 0.25 * mix.grass));
@@ -239,7 +239,7 @@ export class Ride {
 
   /** Crash: body hits the ground, bike scrapes along and clatters. */
   crash(t: number, v: number): void {
-    const k = 0.5 + 0.5 * Math.min(1, v / 18);
+    const k = 0.5 + 0.5 * Math.min(1, v / 22);
     this.tone(t, 'sine', 120, 32, 0.4, 0.9 * k);
     this.burst(t, 'lowpass', 1200, 0.3, 0.8 * k, this.e.sfx, 120);
     // scrape: wobbling band of noise that slows down
