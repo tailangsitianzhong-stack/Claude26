@@ -162,6 +162,8 @@ export class RiderModel {
 
   /** Current crank angle (rad), used by the first-person view to sway the hands. */
   get crankPhase(): number { return this.phase; }
+  /** Whether the legs are turning the cranks right now (sound: chain vs freehub). */
+  pedalling = false;
 
   update(dt: number, p: RiderPose): void {
     const grounded = !p.airborne;
@@ -175,6 +177,7 @@ export class RiderModel {
 
     // cranks: pedal when slow and grounded, otherwise ease to level and coast
     const pedalling = p.alive && grounded && !fast && p.speed > 0.3;
+    this.pedalling = pedalling;
     if (pedalling) this.phase += cadence(p.speed) * TWO_PI * dt;
     else if (p.alive) {
       const target = Math.PI / 2 + Math.round((this.phase - Math.PI / 2) / Math.PI) * Math.PI;

@@ -1,0 +1,102 @@
+import { Engine, AudioSettings, StyleId, loadSettings, saveSettings } from './engine';
+import { Music } from './music';
+import { Ride, RideState } from './ride';
+import { GhostVoices, GhostSound } from './ghostvoices';
+import { STYLES, STYLE_IDS } from './songs';
+
+export type { StyleId, AudioSettings, RideState, GhostSound };
+export { STYLES, STYLE_IDS };
+
+/** The scene the music should follow. */
+export type Scene = 'menu' | 'race';
+
+/**
+ * Game-facing sound API. Everything is procedural WebAudio; the context is created on the first
+ * user gesture (start()). Calls before that are ignored.
+ */
+export class Sfx {
+  private ctx: AudioContext | null = null;
+  private e!: Engine;
+  private music!: Music;
+  private ride!: Ride;
+  private ghostV!: GhostVoices;
+  private timer = 0;
+  readonly settings: AudioSettings = loadSettings();
+  private scene: Scene = 'menu';
+
+  get muted(): boolean { return this.settings.muted; }
+  get started(): boolean { return !!this.ctx; }
+
+  start(): void {
+    if (this.ctx) { if (this.ctx.state !== 'running') void this.ctx.resume(); return; }
+    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return;
+    const ctx = (this.ctx = new AC({ latencyHint: 'interactive' }));
+    this.e = new Engine(ctx, this.settings);
+    this.music = new Music(this.e, this.settings.style);
+    this.ride = new Ride(this.e);
+    this.ride.start(ctx.currentTime);
+    this.ghostV = new GhostVoices(this.e);
+    this.music.go(this.scene === 'race' ? 'race' : 'calm', ctx.currentTime + 0.05);
+    const tick = () => { if (ctx.state === 'running') this.music.scheduleUntil(ctx.currentTime + 0.15, ctx.currentTime); };
+    this.timer = window.setInterval(tick, 25);
+    tick();
+  }
+
+  private get t(): number { return this.ctx ? this.ctx.currentTime : 0; }
+
+  // ---------- settings ----------
+  setMuted(m: boolean): void { this.settings.muted = m; this.apply(); }
+  setVolumes(music: number, sfx: number): void { this.settings.music = music; this.settings.sfx = sfx; this.apply(); }
+  setStyle(id: StyleId): void {
+    this.settings.style = id; this.apply();
+    if (this.ctx) this.music.setStyle(id, this.t + 0.05);
+  }
+  private apply(): void {
+    saveSettings(this.settings);
+    if (this.ctx) this.e.setLevels(this.settings, this.t);
+  }
+  suspend(): void { void this.ctx?.suspend(); }
+  resume(): void { void this.ctx?.resume(); }
+
+  // ---------- music ----------
+  /** Menus get the calm loop; 'race' starts the song from the top now. */
+  setScene(s: Scene): void {
+    if (s === this.scene && !(s === 'race' && this.music?.mode !== 'race')) return;
+    this.scene = s;
+    if (this.ctx) this.music.go(s === 'race' ? 'race' : 'calm', this.t + 0.02);
+    if (this.ctx && s === 'menu') this.ghostV.stop(this.t);
+  }
+  /** Countdown of `secs` seconds; the song starts on GO. */
+  countdown(secs: number): void { this.scene = 'race'; if (this.ctx) this.music.count(this.t + 0.02, secs); }
+  beep(n: number): void { if (this.ctx) this.ride.count(this.t, n); }
+  goal(): void { this.scene = 'menu'; if (this.ctx) this.music.fanfare(this.t + 0.02); }
+
+  // ---------- riding ----------
+  /** Every frame while riding (pass v = 0 / alive = false in menus to quiet the bike). */
+  update(dt: number, st: RideState, air: boolean): void {
+    if (!this.ctx) return;
+    const t = this.t;
+    this.ride.update(t, dt, st);
+    this.music.setIntensity((st.v - 5) / 17);
+    this.music.setAir(air && st.alive, t);
+  }
+  ghosts(list: GhostSound[]): void { if (this.ctx) this.ghostV.update(this.t, list); }
+
+  jump(v: number): void { if (this.ctx) this.ride.jump(this.t, v); }
+  land(hard: number): void { if (this.ctx) this.ride.land(this.t, hard); }
+  /** `respawn`: the race goes on after this (music resumes), otherwise the run is over. */
+  crash(v: number, respawn = false): void {
+    if (!this.ctx) return;
+    this.ride.crash(this.t, v); this.music.crash(this.t, respawn);
+    if (!respawn) this.scene = 'menu';
+  }
+  fall(respawn = false): void {
+    if (!this.ctx) return;
+    this.ride.fall(this.t); this.music.crash(this.t + 0.6, respawn);
+    if (!respawn) this.scene = 'menu';
+  }
+  nice(): void { if (this.ctx) this.ride.nice(this.t); }
+
+  dispose(): void { window.clearInterval(this.timer); void this.ctx?.close(); this.ctx = null; }
+}
