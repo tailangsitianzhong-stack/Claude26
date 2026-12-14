@@ -9,7 +9,7 @@ export const tuning = {
   leanBuild: 1.7,     // lean/s while holding a side
   leanDecay: 2.6,     // lean/s while released
   assist: 0.6,        // 0..1 how much of the road's own bend the rider follows automatically
-  gripLimit: 12 * PACE * PACE * 2.25, // m/s^2 lateral acceleration before the rider falls (speed x turn rate); 2.25x the original
+  gripLimit: 12 * PACE * PACE * 1.6875, // m/s^2 lateral acceleration before the rider falls (speed x turn rate); 1.69x the original (2.25x minus 25%)
   gravity: 16,
   jumpSpeed: 6,
 };
