@@ -14,6 +14,7 @@ export class Input {
   constructor(target: HTMLElement, private zl: HTMLElement, private zr: HTMLElement) {
     const sideOf = (e: PointerEvent): -1 | 1 => (e.clientX < window.innerWidth / 2 ? -1 : 1);
     target.addEventListener('pointerdown', (e) => {
+      if ((e.target as Element).closest?.('.ui')) return; // buttons / text fields are not steering
       e.preventDefault();
       this.pointers.set(e.pointerId, { side: sideOf(e), x0: e.clientX, y0: e.clientY, t0: performance.now(), swiped: false });
       this.refresh();
@@ -34,7 +35,7 @@ export class Input {
     target.addEventListener('pointercancel', up);
     window.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => {
-      if (e.repeat) return;
+      if (e.repeat || (e.target as Element).closest?.('input, .ui')) return;
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') this.jumpQueued = true;
       this.refresh();

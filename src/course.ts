@@ -40,7 +40,8 @@ export class Course {
   private p: number[];
   private infos = new Map<number, ChunkInfo>();
 
-  constructor(seed: number) {
+  /** Race courses pass the goal distance: no hazards from just before the line onwards. */
+  constructor(seed: number, readonly goal: number | null = null) {
     this.seed = seed;
     const r = mulberry32(seed);
     this.p = [r() * 6.28, r() * 6.28, r() * 6.28, r() * 6.28];
@@ -105,6 +106,7 @@ export class Course {
     for (const slotRow of [2, 15]) {
       const roll = rng(), pick = rng(), a = rng(), b = rng();
       if (s0 + slotRow * STEP < SAFE_START || roll > density) continue;
+      if (this.goal !== null && s0 + slotRow * STEP + 20 > this.goal - 25) continue;
       const sc = s0 + slotRow * STEP;
       const addRamp = (ra: number) => {
         for (let i = 0; i <= 4; i++) { rowH[ra + i] = RAMP_H * i / 4; rowKind[ra + i] = Kind.Ramp; }
