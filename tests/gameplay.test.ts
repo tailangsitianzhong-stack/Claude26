@@ -103,3 +103,11 @@ describe('obstacles', () => {
     expect(tuning.gravity).toBeGreaterThan(0);
   });
 });
+
+describe('race course', () => {
+  it('has no hazards near or after the goal', () => {
+    const c = new Course(2024, 2000);
+    expect(allFeatures(c, 80).every((f) => f.s + f.len < 1975)).toBe(true);
+    expect(allFeatures(new Course(2024), 80).some((f) => f.s > 1975)).toBe(true);
+  });
+});

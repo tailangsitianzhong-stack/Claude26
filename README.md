@@ -12,8 +12,9 @@
 - `server/` = Cloudflare Workers + Durable Objects の中継(ルームごとにシード配布と状態転送のみ)
 - ローカル確認: `cd server && npm install --include=dev && npm run dev` → ゲームを `?room=test&relay=ws://localhost:8787` で開く
 - 本番: GitHub の Secrets に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID`、Variables に `RELAY_URL`(例 `wss://downhill-relay.xxxx.workers.dev`)を登録すると、main へのマージで自動デプロイ
-- 遊び方(M5時点): 同じ `?room=名前` を付けた URL を開いた人同士が同じコースを走り、互いが見える
+- オンライン対戦: タイトルの「オンライン対戦」でランダムマッチ(2人以上で10秒後、6人で即開始)→ 2000m 先のゴールを目指すレース
+- フレンド戦: `?room=名前` 付き URL を開き「フレンド戦」→ 全員が「準備OK」でスタート
 
 ## ロードマップ
 M0 環境 ✅ / M1 走行プロトタイプ ✅ / M2 無限コース強化 ✅ / M3 転倒・ジャンプ・障害物 ✅ / M4 音・軽量化 ✅ /
-M5 中継サーバ(Cloudflare Workers + Durable Objects) ✅ / M6 ランダムマッチ・ゴール付きレース / M7 仕上げ
+M5 中継サーバ(Cloudflare Workers + Durable Objects) ✅ / M6 ランダムマッチ・ゴール付きレース ✅ / M7 仕上げ

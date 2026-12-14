@@ -51,6 +51,20 @@ export class Player {
     this.vy = 0; this.grounded = true;
   }
 
+  /** Race mode: put the rider back on the road, a little before the crash and clear of hazards. */
+  respawn(): void {
+    const c = this.course;
+    let s = Math.max(0, this.s - 12);
+    const blocked = (x: number) => {
+      if (c.featureHeight(x, 0) !== 0 || c.featureHeight(x + 6, 0) < 0) return true;
+      const idx = Math.floor(x / CHUNK_LEN);
+      return [idx, idx + 1].some((i) => c.chunkInfo(i).features.some((f) => (f.type === 'log' || f.type === 'rock') && Math.abs(f.s - x) < 5));
+    };
+    while (s > 0 && blocked(s)) s -= 2;
+    this.placeAt(s, 0);
+    this.v = 6; this.lean = 0; this.alive = true; this.crash = null; this.crashTime = 0; this.strain = 0; this.airTime = 0;
+  }
+
   private die(reason: CrashReason): void {
     if (!this.alive) return;
     this.alive = false;

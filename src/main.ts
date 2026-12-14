@@ -4,20 +4,18 @@ import { World } from './world';
 import { Player, tuning, CrashReason } from './player';
 import { Input } from './input';
 import { Sfx } from './audio';
-import { Net } from './net';
-import { Ghosts } from './ghosts';
-import { FLAG_AIR, FLAG_ALIVE } from '../shared/protocol';
-import { FOG_COLOR, makeMountains, makeSky } from './backdrop';
+import { LobbyClient, Net, sampleSnaps } from './net';
+import { Ghosts, hueOf } from './ghosts';
+import { FLAG_AIR, FLAG_ALIVE, GOAL_M, Result } from '../shared/protocol';
+import { FOG_COLOR, makeGoalGate, makeMountains, makeSky } from './backdrop';
 
 const params = new URLSearchParams(location.search);
 const debug = params.has('debug');
 const fixedSeed = params.has('seed') ? Number(params.get('seed')) | 0 : null;
-// online: ?room=NAME joins that room on the relay (?relay=wss://... overrides the build-time URL)
-const roomName = (params.get('room') ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-const relayBase = params.get('relay') ?? (import.meta.env.VITE_RELAY_URL as string | undefined) ?? '';
-const myName = localStorage.getItem('dh_name') || `rider${Math.floor(Math.random() * 900 + 100)}`;
-localStorage.setItem('dh_name', myName);
 const startS = Math.max(0, Number(params.get('start') ?? 0) || 0); // debug: begin far down the course
+// ?room=NAME = friend room; ?relay=wss://... overrides the build-time relay URL
+const friendRoom = (params.get('room') ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+const relayBase = (params.get('relay') ?? (import.meta.env.VITE_RELAY_URL as string | undefined) ?? '').replace(/\/$/, '');
 
 if (params.has('eruda')) {
   const s = document.createElement('script');
@@ -27,6 +25,9 @@ if (params.has('eruda')) {
 }
 
 const $ = (id: string) => document.getElementById(id)!;
+const show = (id: string, on = true) => $(id).classList.toggle('hidden', !on);
+
+// ---------- renderer / scene ----------
 const canvas = $('game') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -60,46 +61,194 @@ camera.add(bars);
 
 const mountains = makeMountains(1);
 scene.add(mountains);
-
-// ---------- run state ----------
-type State = 'ready' | 'running' | 'dead';
-let state: State = 'ready';
-let roomSeed: number | null = null;
+const goalGate = makeGoalGate();
+scene.add(goalGate);
 const ghosts = new Ghosts();
 scene.add(ghosts.group);
-const net = roomName && relayBase ? new Net(`${relayBase.replace(/\/$/, '')}/room/${roomName}`, myName) : null;
-if (net) net.onWelcome = (seed) => { roomSeed = seed; newRun(); };
+
+// ---------- game state ----------
+/**
+ * title    -> menu
+ * lobby    -> waiting for a random match
+ * room     -> inside a race room before the start (matched: auto start, friend: everyone presses ready)
+ * count    -> countdown before GO
+ * play     -> riding (solo or race)
+ * dead     -> solo game over screen
+ * finished -> race: crossed the line, waiting for the others
+ * results  -> race results
+ */
+type Phase = 'title' | 'lobby' | 'room' | 'count' | 'play' | 'dead' | 'finished' | 'results';
+type Mode = 'solo' | 'race';
+let phase: Phase = 'title';
+let mode: Mode = 'solo';
+let roomKind: 'match' | 'friend' = 'match';
 let course: Course, world: World, player: Player;
+let net: Net | null = null;
+let lobby: LobbyClient | null = null;
+let raceStart = 0;        // performance.now() at GO
+let myTime = 0;           // ms, set on finish
+let results: Result[] = [];
 let overShownAt = 0;
 let best = Number(localStorage.getItem('dh_best') || 0);
 
-function newRun(): void {
+const nameInput = $('nameInput') as HTMLInputElement;
+nameInput.value = localStorage.getItem('dh_name') || `rider${Math.floor(Math.random() * 900 + 100)}`;
+const myName = () => {
+  const n = nameInput.value.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 12) || 'rider';
+  localStorage.setItem('dh_name', n);
+  return n;
+};
+
+function newRun(seed: number | null): void {
   if (world) { scene.remove(world.group); world.dispose(); }
-  const seed = roomSeed ?? fixedSeed ?? ((Math.random() * 0x7fffffff) | 0);
-  course = new Course(seed);
+  course = new Course(seed ?? fixedSeed ?? ((Math.random() * 0x7fffffff) | 0), mode === 'race' ? GOAL_M : null);
   world = new World(course);
   scene.add(world.group);
-  player = new Player(course, startS, 0);
-  player.v = 4;
+  player = new Player(course, mode === 'solo' ? startS : 0, 0);
+  player.v = mode === 'solo' ? 4 : 0;
   pitch = -0.1; roll = 0; camDrop = 0;
-  $('over').style.display = 'none';
+  ghosts.clear();
 }
 
+function setPhase(p: Phase): void {
+  phase = p;
+  for (const id of ['title', 'lobby', 'wait', 'over', 'results']) show(id, false);
+  show('count', p === 'count');
+  const racing = mode === 'race' && (p === 'count' || p === 'play' || p === 'finished');
+  show('race', racing);
+  show('bar', racing);
+  $('distLabel').textContent = racing ? 'm 残り' : 'm';
+  show('hud', p === 'play' || p === 'dead' || p === 'count' || p === 'finished');
+  if (p === 'title') show('title');
+  if (p === 'lobby') show('lobby');
+  if (p === 'room') { show('wait'); paintRoom(); }
+  if (p === 'dead') show('over');
+  if (p === 'results') { show('results'); paintResults(); }
+}
+
+function leaveOnline(): void {
+  lobby?.cancel(); lobby = null;
+  net?.close(); net = null;
+  ghosts.clear();
+  $('net').textContent = '';
+}
+
+function toTitle(): void {
+  leaveOnline();
+  mode = 'solo';
+  newRun(null);
+  setPhase('title');
+}
+
+function wake(): void {
+  sfx.start();
+  (navigator as unknown as { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {});
+}
+
+// ---------- online ----------
+function joinRoom(room: string, expect: number, kind: 'match' | 'friend'): void {
+  mode = 'race';
+  roomKind = kind;
+  results = [];
+  setPhase('room');
+  net = new Net(`${relayBase}/room/${room}`, myName(), expect, {
+    welcome: (m) => {
+      newRun(m.seed);
+      if (m.phase === 'racing') $('waitInfo').textContent = 'レース中です。終わるまで少し待ってください';
+      paintRoom();
+    },
+    start: (startIn) => {
+      newRun(course.seed);
+      raceStart = performance.now() + startIn;
+      myTime = 0; results = [];
+      setPhase('count');
+    },
+    result: (r) => { results = r; if (phase === 'results') paintResults(); },
+    end: (r) => { results = r; if (phase !== 'room') setPhase('results'); },
+    reset: (seed) => { newRun(seed); if (phase !== 'room') setPhase('room'); },
+    change: () => { if (phase === 'room') paintRoom(); },
+    closed: (full) => {
+      if (phase === 'title') return;
+      net = null;
+      alert(full ? 'ルームが満員でした' : '接続が切れました');
+      toTitle();
+    },
+  });
+}
+
+function startMatchmaking(): void {
+  if (!relayBase) { alert('オンラインサーバが設定されていません'); return; }
+  wake();
+  mode = 'race';
+  setPhase('lobby');
+  $('lobbyInfo').textContent = '接続中…';
+  show('lobbyHint', false);
+  const t0 = performance.now();
+  lobby = new LobbyClient(`${relayBase}/lobby`,
+    (n) => {
+      $('lobbyInfo').textContent = `待機中 ${n}人(2人以上で10秒後、6人で即スタート)`;
+      show('lobbyHint', n < 2 && performance.now() - t0 > 20000);
+    },
+    (room, expect) => { lobby = null; joinRoom(room, expect, 'match'); },
+    () => { lobby = null; alert('サーバに接続できませんでした'); toTitle(); });
+  setTimeout(() => { if (phase === 'lobby') show('lobbyHint'); }, 20000);
+}
+
+function paintRoom(): void {
+  if (!net) return;
+  const rows = [`<div class="mine"><span>${esc(myName())}</span><span>${roomKind === 'friend' ? (net.meReady ? '準備OK' : '…') : ''}</span></div>`];
+  for (const p of net.peers.values()) rows.push(`<div><span>${esc(p.name)}</span><span>${roomKind === 'friend' ? (p.ready ? '準備OK' : '…') : ''}</span></div>`);
+  $('waitList').innerHTML = rows.join('');
+  if (roomKind === 'friend') {
+    $('waitTitle').textContent = `フレンド戦: ${friendRoom}`;
+    if (!$('waitInfo').textContent?.startsWith('レース中')) $('waitInfo').textContent = '全員が「準備OK」を押すとスタート';
+    show('btnReady', !net.meReady);
+  } else {
+    $('waitTitle').textContent = 'まもなくスタート';
+    $('waitInfo').textContent = `${net.peers.size + 1}人で対戦します`;
+    show('btnReady', false);
+  }
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmt = (ms: number) => { const s = ms / 1000; return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
+
+function paintResults(): void {
+  const mine = results.findIndex((r) => r.id === net?.id);
+  $('resTitle').textContent = mine >= 0 ? `${mine + 1}位!` : '結果';
+  $('resList').innerHTML = results.length
+    ? results.map((r, i) => `<div class="${r.id === net?.id ? 'mine' : ''}"><span>${i + 1}. ${esc(r.name)}</span><span>${fmt(r.time)}</span></div>`).join('')
+    : '<div><span>ゴールした人はいませんでした</span></div>';
+  $('resInfo').textContent = phase === 'results' ? '' : 'ほかのプレイヤーを待っています…';
+  $('btnAgain').textContent = roomKind === 'friend' ? 'もう一度(同じ部屋)' : 'もう一度対戦';
+}
+
+// ---------- buttons ----------
+const tap = (id: string, fn: () => void) => $(id).addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+if (friendRoom) { $('btnFriend').textContent = `フレンド戦: ${friendRoom}`; show('btnFriend'); }
+tap('btnSolo', () => { wake(); mode = 'solo'; myName(); newRun(null); setPhase('play'); });
+tap('btnOnline', startMatchmaking);
+tap('btnFriend', () => { if (!relayBase) return alert('オンラインサーバが設定されていません'); wake(); joinRoom(friendRoom, 0, 'friend'); });
+tap('btnLobbyCancel', toTitle);
+tap('btnReady', () => net?.send({ t: 'ready' }));
+tap('btnWaitLeave', toTitle);
+tap('btnRetry', () => { newRun(null); setPhase('play'); });
+tap('btnOverTitle', toTitle);
+tap('btnResTitle', toTitle);
+tap('btnAgain', () => {
+  if (roomKind === 'friend' && net) { net.send({ t: 'ready' }); setPhase('room'); }
+  else { leaveOnline(); startMatchmaking(); }
+});
+
+// ---------- audio / input ----------
 const sfx = new Sfx();
 const muteEl = $('mute');
 const paintMute = () => { muteEl.textContent = sfx.muted ? '🔇' : '🔊'; };
 paintMute();
-// stop the touch from also steering / starting a run
 muteEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); sfx.start(); sfx.setMuted(!sfx.muted); paintMute(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) sfx.suspend(); else if (state !== 'ready') sfx.resume(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) sfx.suspend(); else if (phase !== 'title') sfx.resume(); });
 const input = new Input(document.body, $('zl'), $('zr'));
-input.onPress = () => {
-  sfx.start();
-  if (state === 'ready' && net && roomSeed === null) return; // wait for the room's course
-  if (state === 'ready') {
-    (navigator as unknown as { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); state = 'running'; $('start').style.display = 'none'; }
-  else if (state === 'dead' && performance.now() - overShownAt > 700) { newRun(); state = 'running'; }
-};
+input.onPress = () => { sfx.start(); };
 
 const REASON: Record<CrashReason, string> = {
   turn: '急カーブを速いまま曲がりすぎた',
@@ -131,36 +280,82 @@ if (debug) {
     gui.add(tuning, 'gripLimit', 4, 30, 0.5);
     gui.add(tuning, 'gravity', 6, 30, 0.5);
     gui.add(tuning, 'jumpSpeed', 2, 12, 0.1);
-    gui.domElement.style.top = '64px';
+    gui.domElement.style.top = '140px';
     gui.close();
   });
 }
 
-const netEl = $('net');
 const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vignette'), msg = $('msg');
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
-
 function showMsg(t: string, ms = 700) { msg.textContent = t; msg.style.opacity = '1'; msgUntil = performance.now() + ms; }
-let wasGrounded = true, lastWarn = 0;
+let wasGrounded = true, lastWarn = 0, lastCount = -1;
 // adaptive resolution: drop the pixel ratio when the device cannot hold ~50 fps, creep back up when it can
 let pr = Math.min(window.devicePixelRatio, 2), qAcc = 0, qN = 0, goodSecs = 0;
+const barDots = new Map<string, HTMLElement>();
 
-newRun();
+newRun(null);
+setPhase('title');
+// debug-only handle for automated browser tests
+if (debug) (window as unknown as { __dbg: unknown }).__dbg = { get player() { return player; }, get phase() { return phase; } };
+
+function updateRaceHud(now: number): void {
+  if (!net) return;
+  // standings: finished riders first (by time), then everyone else by distance
+  const riders: { id: string; s: number; done: boolean }[] = [{ id: net.id, s: player.s, done: myTime > 0 }];
+  for (const p of net.peers.values()) {
+    const st = sampleSnaps(p.snaps, now);
+    riders.push({ id: p.id, s: st ? st[0] : 0, done: results.some((r) => r.id === p.id) });
+  }
+  const rankOf = (id: string) => {
+    const fin = results.findIndex((r) => r.id === id);
+    if (fin >= 0) return fin + 1;
+    const me = riders.find((r) => r.id === id)!;
+    return results.length + 1 + riders.filter((r) => !r.done && r.id !== id && r.s > me.s).length;
+  };
+  const elapsed = Math.max(0, (myTime || now - raceStart));
+  $('rank').textContent = `${rankOf(net.id)}位 / ${riders.length}人`;
+  $('raceSub').textContent = fmt(elapsed);
+  // progress bar
+  const barEl = $('bar');
+  const seen = new Set<string>();
+  for (const r of riders) {
+    seen.add(r.id);
+    let dot = barDots.get(r.id);
+    if (!dot) {
+      dot = document.createElement('div');
+      dot.className = 'dot' + (r.id === net.id ? ' me' : '');
+      if (r.id !== net.id) dot.style.background = `hsl(${hueOf(r.id) * 360},75%,55%)`;
+      barEl.appendChild(dot); barDots.set(r.id, dot);
+    }
+    dot.style.top = `${(1 - Math.min(1, r.s / GOAL_M)) * 100}%`;
+  }
+  for (const [id, dot] of barDots) if (!seen.has(id)) { dot.remove(); barDots.delete(id); }
+}
 
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  const riding = phase === 'play' || phase === 'dead' || phase === 'finished';
 
-  if (state !== 'ready') {
+  // countdown -> GO
+  if (phase === 'count') {
+    const left = Math.ceil((raceStart - now) / 1000);
+    if (left !== lastCount) { lastCount = left; $('count').textContent = left > 0 ? String(left) : 'GO!'; if (left > 0) sfx.warn(); else sfx.nice(); }
+    if (now >= raceStart) { setPhase('play'); showMsg('GO!', 600); }
+  }
+
+  if (riding) {
     const jump = input.consumeJump();
     const wasAlive = player.alive, vyBefore = player.vy;
-    player.step(dt, input.steer, jump);
+    const steer = phase === 'finished' ? 0 : input.steer;
+    player.step(dt, steer, phase === 'finished' ? false : jump);
+    if (phase === 'finished') player.v = Math.max(0, player.v - 8 * dt); // coast to a stop past the line
     if (jump && wasGrounded && !player.grounded && player.alive) sfx.jump();
-    if (state === 'running' && !player.alive) {
-      state = 'dead';
+    if (wasAlive && !player.alive) {
       if (navigator.vibrate) navigator.vibrate(120);
-      if (wasAlive) player.crash === 'pit' ? sfx.fall() : sfx.crash();
+      player.crash === 'pit' ? sfx.fall() : sfx.crash();
+      if (mode === 'race') showMsg(player.crash ? REASON[player.crash] : '転倒!', 1200);
     }
     if (!wasGrounded && player.grounded && player.alive) {
       sfx.land(Math.min(1, Math.abs(vyBefore) / 8));
@@ -169,28 +364,41 @@ function frame(now: number) {
     }
     if (player.alive && player.strain > 0.8 && now - lastWarn > 220) { sfx.warn(); lastWarn = now; }
     wasGrounded = player.grounded;
+
+    if (mode === 'race') {
+      if (!player.alive && player.crashTime > 1.2) { player.respawn(); pitch = -0.1; roll = 0; camDrop = 0; }
+      if (phase === 'play' && player.s >= GOAL_M) {
+        myTime = now - raceStart;
+        net?.send({ t: 'fin', time: Math.round(myTime) });
+        setPhase('finished');
+        showMsg(`GOAL! ${fmt(myTime)}`, 2500);
+        sfx.nice();
+        setTimeout(() => { if (phase === 'finished') { show('results'); paintResults(); } }, 2500);
+      }
+    } else if (phase === 'play' && !player.alive && player.crashTime > 1.3) {
+      const dist = Math.round(player.s - startS);
+      if (dist > best) { best = dist; localStorage.setItem('dh_best', String(best)); }
+      $('why').textContent = player.crash ? REASON[player.crash] : '';
+      $('score').textContent = String(dist);
+      $('best').textContent = `ベスト ${best} m`;
+      setPhase('dead');
+      overShownAt = now;
+    }
   }
-  if (state === 'dead' && !$('over').style.display.includes('flex') && player.crashTime > 1.3) {
-    const dist = Math.round(player.s - startS);
-    if (dist > best) { best = dist; localStorage.setItem('dh_best', String(best)); }
-    $('why').textContent = player.crash ? REASON[player.crash] : '';
-    $('score').textContent = String(dist);
-    $('best').textContent = `ベスト ${best} m`;
-    $('over').style.display = 'flex';
-    overShownAt = now;
-  }
+  void overShownAt;
   world.update(player.s);
+
   if (net) {
     const road = course.sample(player.s);
     const yaw = Math.atan2(Math.sin(player.psi - road.psi), Math.cos(player.psi - road.psi));
     const h = player.y - course.groundY(player.s, player.d);
-    if (state !== 'ready') net.sendState(now, [player.s, player.d, h, yaw, player.lean, player.v, (player.alive ? FLAG_ALIVE : 0) | (player.grounded ? 0 : FLAG_AIR)]);
+    if (riding || phase === 'count') net.sendState(now, [player.s, player.d, h, yaw, player.lean, player.v, (player.alive ? FLAG_ALIVE : 0) | (player.grounded ? 0 : FLAG_AIR)]);
     ghosts.update(net.peers, course, world.origin, now);
-    netEl.textContent = net.status === 'online' ? `ONLINE ${roomName} · ${net.peers.size + 1}人`
-      : net.status === 'full' ? 'ルームが満員です' : net.status === 'offline' ? 'オフライン(接続が切れました)' : '接続中…';
+    $('net').textContent = net.status === 'online' ? `ONLINE · ${net.peers.size + 1}人` : '接続中…';
+    if (mode === 'race' && (phase === 'play' || phase === 'finished' || phase === 'count')) updateRaceHud(now);
   }
-  sfx.update(player.v, player.grounded, player.alive);
-  if (state === 'running') {
+  sfx.update(riding ? player.v : 0, player.grounded, player.alive);
+  if (phase === 'play') {
     qAcc += dt; qN++;
     if (qAcc > 2) {
       const fps = qN / qAcc;
@@ -209,6 +417,12 @@ function frame(now: number) {
   const eye = 1.45 - camDrop;
   camera.position.set(pose.x - o.x, pose.y - o.y + eye + Math.sin(bob) * 0.015 * shake, pose.z - o.z);
   mountains.position.set(camera.position.x, camera.position.y - 15, camera.position.z);
+  goalGate.visible = mode === 'race';
+  if (goalGate.visible) {
+    const g = course.sample(GOAL_M);
+    goalGate.position.set(g.x - o.x, g.y - o.y, g.z - o.z);
+    goalGate.rotation.y = -g.psi;
+  }
 
   const pitchTarget = player.alive ? Math.atan2(player.vy, Math.max(4, player.v)) * 0.9 - 0.03 : -0.7;
   pitch += (pitchTarget - pitch) * Math.min(1, dt * (player.alive ? 4 : 2.5));
@@ -228,14 +442,14 @@ function frame(now: number) {
 
   // ---- HUD ----
   speedEl.textContent = String(Math.round(player.v * 3.6));
-  distEl.textContent = String(Math.max(0, Math.round(player.s - startS)));
-  const warn = player.alive ? Math.max(0, (player.strain - 0.6) / 0.4) : 0;
+  distEl.textContent = mode === 'race' ? String(Math.max(0, Math.round(GOAL_M - player.s))) : String(Math.max(0, Math.round(player.s - startS)));
+  const warn = player.alive && phase === 'play' ? Math.max(0, (player.strain - 0.6) / 0.4) : 0;
   vig.style.opacity = String(Math.min(1, warn));
   if (msgUntil && now > msgUntil) { msg.style.opacity = '0'; msgUntil = 0; }
   if (debug) {
     fpsAcc += dt; fpsN++;
     if (fpsAcc > 0.5) {
-      fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps pr=${pr} s=${player.s | 0} d=${player.d.toFixed(1)} strain=${player.strain.toFixed(2)} ${player.crash ?? ''}`;
+      fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps pr=${pr} ${phase} s=${player.s | 0} d=${player.d.toFixed(1)} strain=${player.strain.toFixed(2)} ${player.crash ?? ''}`;
       fpsAcc = 0; fpsN = 0;
     }
   }

@@ -47,3 +47,25 @@ export function makeMountains(seed: number): THREE.Mesh {
   mesh.renderOrder = -1;
   return mesh;
 }
+
+/** Finish arch: two posts and a chequered GOAL banner spanning the road (origin = road centre). */
+export function makeGoalGate(): THREE.Group {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 64;
+  const g = c.getContext('2d')!;
+  for (let x = 0; x < 32; x++) for (let y = 0; y < 4; y++) { g.fillStyle = (x + y) % 2 ? '#111' : '#fff'; g.fillRect(x * 16, y * 16, 16, 16); }
+  g.fillStyle = '#ff7a2f'; g.fillRect(176, 6, 160, 52);
+  g.fillStyle = '#fff'; g.font = 'bold 44px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('GOAL', 256, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const gate = new THREE.Group();
+  gate.rotation.order = 'YXZ';
+  const post = new THREE.BoxGeometry(0.3, 4.6, 0.3).translate(0, 2.3, 0);
+  const postMat = new THREE.MeshLambertMaterial({ color: 0xff7a2f, flatShading: true });
+  for (const x of [-5.6, 5.6]) { const p = new THREE.Mesh(post, postMat); p.position.x = x; gate.add(p); }
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(11.5, 1.4), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+  banner.position.y = 4.0;
+  gate.add(banner);
+  return gate;
+}

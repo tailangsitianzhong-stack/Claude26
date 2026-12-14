@@ -10,7 +10,7 @@ const headGeo = new THREE.IcosahedronGeometry(0.16, 0);
 const darkMat = new THREE.MeshLambertMaterial({ color: 0x222428, flatShading: true });
 const skinMat = new THREE.MeshLambertMaterial({ color: 0xf1c7a1, flatShading: true });
 
-function hueOf(id: string): number {
+export function hueOf(id: string): number {
   let h = 0;
   for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return (h % 360) / 360;
