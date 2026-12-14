@@ -14,10 +14,12 @@ export const tuning = {
   jumpSpeed: 6,
 };
 
-export type CrashReason = 'turn' | 'offroad' | 'obstacle' | 'pit' | 'wall';
+export type CrashReason = 'turn' | 'offroad' | 'obstacle' | 'pit' | 'wall' | 'tree' | 'car';
 const EDGE_SLOW = 5.0;   // grass starts here
 const EDGE_CRASH = 9.0;  // ditch
 const RIDER_R = 0.35;
+/** Extra downward speed (m/s) the ground may drop away at before the rider leaves it (tyre/suspension give). */
+const TAKEOFF_SLACK = 1.2;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
@@ -50,7 +52,13 @@ export class Player {
     this.z = c.z + Math.sin(c.psi) * d;
     this.psi = c.psi;
     this.y = this.course.groundY(s, d);
-    this.vy = 0; this.grounded = true;
+    this.vy = this.groundVy(s, d); this.grounded = true;
+  }
+
+  /** Vertical speed of the ground under a rider moving at the current speed (downhill is negative). */
+  private groundVy(s: number, d: number): number {
+    const ds = 0.5;
+    return (this.course.groundY(s + ds, d) - this.course.groundY(s, d)) / ds * Math.max(0, this.v);
   }
 
   /** Race mode: put the rider back on the road, a little before the crash and clear of hazards. */
@@ -60,12 +68,19 @@ export class Player {
     const blocked = (x: number) => {
       if (c.featureHeight(x, 0) !== 0 || c.featureHeight(x + 6, 0) < 0) return true;
       const idx = Math.floor(x / CHUNK_LEN);
-      return [idx, idx + 1].some((i) => c.chunkInfo(i).features.some((f) => (f.type === 'log' || f.type === 'rock') && Math.abs(f.s - x) < 5));
+      return [idx, idx + 1].some((i) => c.chunkInfo(i).features.some((f) => ((f.type === 'log' || f.type === 'rock') && Math.abs(f.s - x) < 5) || (f.type === 'tree' && Math.abs(f.s - x) < 8)));
     };
     while (s > 0 && blocked(s)) s -= 2;
+    this.v = 6;
     this.placeAt(s, 0);
-    this.v = 6; this.lean = 0; this.alive = true; this.crash = null; this.crashTime = 0; this.strain = 0; this.airTime = 0;
+    this.lean = 0; this.alive = true; this.crash = null; this.crashTime = 0; this.strain = 0; this.airTime = 0;
   }
+
+  /** Height of the feet above the ground right now. */
+  get h(): number { return this.y - this.course.groundY(this.s, this.d); }
+
+  /** Hit by something outside the player's own physics (falling tree, car). */
+  hit(reason: CrashReason): void { this.die(reason); }
 
   private die(reason: CrashReason): void {
     if (!this.alive) return;
@@ -126,25 +141,36 @@ export class Player {
         this.grounded = false; this.vy = T.jumpSpeed;
         this.y += this.vy * dt;
       } else {
-        const ballistic = this.y + this.vy * dt - 0.5 * T.gravity * dt * dt;
-        if (gy < ballistic - 0.03) {          // ground fell away faster than gravity: we are flying
+        // Velocity the rider would need this frame to stay on the ground. Gravity can only pull down so
+        // fast: if the ground drops away faster than that (ramp lip, crest), we take off. Compared as
+        // velocities so the result does not depend on the frame time.
+        const need = (gy - this.y) / dt;
+        if (need < this.vy - T.gravity * dt - TAKEOFF_SLACK) {
           this.grounded = false;
           this.vy -= T.gravity * dt;
-          this.y = ballistic;
+          this.y += this.vy * dt;
         } else {
-          this.vy = (gy - this.y) / dt;
+          this.vy = need;
           this.y = gy;
           this.airTime = 0;
         }
       }
     } else {
+      const yPrev = this.y;
       this.vy -= T.gravity * dt;
       this.y += this.vy * dt;
       this.airTime += dt;
       if (this.y <= gy) {
-        if (gy - this.y > 0.45) this.die('wall');
+        // hitting a face that rose above where we were (not just sinking in during a long frame)
+        if (gy - yPrev > 0.45) this.die('wall');
         else if (course.featureHeight(this.s, this.d) < -1) this.die('pit');
-        else { this.y = gy; this.vy = 0; this.grounded = true; }
+        else {
+          this.y = gy;
+          this.grounded = true;
+          // carry on with the ground's own vertical speed (downhill), not 0: otherwise the next frame
+          // sees the slope "falling away" and the rider hops again
+          this.vy = this.groundVy(this.s, this.d);
+        }
       }
     }
     if (this.alive && this.grounded && course.featureHeight(this.s, this.d) < -1.5) this.die('pit');

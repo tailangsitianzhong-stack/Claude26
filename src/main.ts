@@ -10,6 +10,9 @@ import { Ghosts, hueOf } from './ghosts';
 import { RiderModel } from './rider';
 import { FpvRig } from './fpv';
 import { WindFx, windAmount } from './windfx';
+import { Hazards } from './hazards';
+import { HazardView } from './hazardview';
+import { ROAD_HALF } from './course';
 import { FLAG_AIR, FLAG_ALIVE, GOAL_M, Result } from '../shared/protocol';
 import { FOG_COLOR, makeGoalGate, makeMountains, makeSky } from './backdrop';
 
@@ -63,6 +66,11 @@ scene.add(mountains);
 const goalGate = makeGoalGate();
 scene.add(goalGate);
 const ghosts = new Ghosts();
+const hazardView = new HazardView();
+scene.add(hazardView.group);
+let hazards: Hazards;
+let thump = 0; // camera jolt from a tree landing nearby
+const carDist = new Map<number, number>();
 scene.add(ghosts.group);
 
 // ---------- game state ----------
@@ -107,6 +115,13 @@ function newRun(seed: number | null): void {
   player.v = mode === 'solo' ? 4 : 0;
   pitch = -0.1; roll = 0; camDrop = 0;
   ghosts.clear();
+  hazards = new Hazards(course);
+  hazardView.clear();
+  carDist.clear();
+  // debug: ?hz=tree / ?hz=car puts one right ahead of the start
+  const hz = params.get('hz'), s0 = player.s;
+  if (hz === 'tree') hazards.inject({ type: 'tree', s: s0 + 75, len: 6.6, d0: ROAD_HALF + 1.6, d1: ROAD_HALF + 1.6 - 6.6 });
+  if (hz === 'car') hazards.inject({ type: 'car', s: s0 + 10, len: 11, d0: 0.6, d1: 0.6 });
 }
 
 function setPhase(p: Phase): void {
@@ -278,6 +293,8 @@ const REASON: Record<CrashReason, string> = {
   obstacle: '障害物に衝突した',
   pit: '穴に落ちた',
   wall: '段差に激突した',
+  tree: '倒れてきた木にぶつかった',
+  car: '車とぶつかった',
 };
 
 function resize() {
@@ -313,7 +330,7 @@ const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vigne
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
 function showMsg(t: string, ms = 700) { msg.textContent = t; msg.style.opacity = '1'; msgUntil = performance.now() + ms; }
-let wasGrounded = true, lastCount = -1;
+let wasGrounded = true, lastCount = -1, lastLandFx = 0;
 // adaptive resolution: drop the pixel ratio when the device cannot hold ~50 fps, creep back up when it can
 let pr = Math.min(window.devicePixelRatio, 2), qAcc = 0, qN = 0, goodSecs = 0;
 const barDots = new Map<string, HTMLElement>();
@@ -376,13 +393,27 @@ function frame(now: number) {
     player.step(dt, steer, phase === 'finished' ? false : jump);
     if (phase === 'finished') player.v = Math.max(0, player.v - 8 * dt); // coast to a stop past the line
     if (jump && wasGrounded && !player.grounded && player.alive) sfx.jump(player.v);
+    // falling trees, oncoming cars
+    const hr = hazards.update(dt, { s: player.s, d: player.d, v: player.v, h: player.h, alive: player.alive }, phase === 'play');
+    if (hr.hit) player.hit(hr.hit);
+    for (const ev of hr.events) {
+      if (ev.type === 'horn') sfx.horn(ev.car.id);
+      else if (ev.type === 'treeWarn' || ev.type === 'treeFall' || ev.type === 'treeLand') {
+        const dist = Math.abs(ev.f.s - player.s);
+        const vol = Math.max(0, Math.min(1, 1.25 - dist / 90));
+        sfx.tree(ev.type === 'treeWarn' ? 'warn' : ev.type === 'treeFall' ? 'fall' : 'land', vol);
+        if (ev.type === 'treeLand' && dist < 50) { thump = Math.max(thump, 1 - dist / 50); if (navigator.vibrate && dist < 25) navigator.vibrate(30); }
+      }
+    }
     if (wasAlive && !player.alive) {
       if (navigator.vibrate) navigator.vibrate(120);
       const respawns = mode === 'race';
       player.crash === 'pit' ? sfx.fall(respawns) : sfx.crash(vBefore, respawns);
       if (mode === 'race') showMsg(player.crash ? REASON[player.crash] : '転倒!', 1200);
     }
-    if (!wasGrounded && player.grounded && player.alive) {
+    // landing effects: only for a real flight, and never twice in a row
+    if (!wasGrounded && player.grounded && player.alive && player.airTime > 0.12 && now - lastLandFx > 250) {
+      lastLandFx = now;
       sfx.land(Math.min(1, Math.abs(vyBefore) / 8));
       if (navigator.vibrate && player.airTime > 0.3) navigator.vibrate(15);
       if (player.airTime > 0.6) { showMsg('NICE JUMP!'); sfx.nice(); }
@@ -390,7 +421,7 @@ function frame(now: number) {
     wasGrounded = player.grounded;
 
     if (mode === 'race') {
-      if (!player.alive && player.crashTime > 1.2) { player.respawn(); pitch = -0.1; roll = 0; camDrop = 0; }
+      if (!player.alive && player.crashTime > 1.2) { player.respawn(); hazards.clearCarsNear(player.s); pitch = -0.1; roll = 0; camDrop = 0; }
       if (phase === 'play' && player.s >= GOAL_M) {
         myTime = now - raceStart;
         net?.send({ t: 'fin', time: Math.round(myTime) });
@@ -451,7 +482,8 @@ function frame(now: number) {
   lastHeading = pose.heading;
   windFx.update(dt, player.v, turnRate, riding && player.alive && !thirdPerson);
   const buzz = gust * (player.grounded ? 1 : 0.3);
-  camera.position.set(pose.x - o.x, pose.y - o.y + eye + Math.sin(bob) * 0.015 * shake + Math.sin(now * 0.071) * Math.sin(now * 0.053) * 0.006 * buzz, pose.z - o.z);
+  camera.position.set(pose.x - o.x, pose.y - o.y + eye + Math.sin(bob) * 0.015 * shake + Math.sin(now * 0.071) * Math.sin(now * 0.053) * 0.006 * buzz + Math.sin(now * 0.09) * 0.05 * thump, pose.z - o.z);
+  thump = Math.max(0, thump - dt * 2.5);
   mountains.position.set(camera.position.x, camera.position.y - 15, camera.position.z);
   goalGate.visible = mode === 'race';
   if (goalGate.visible) {
@@ -485,6 +517,22 @@ function frame(now: number) {
   camera.fov = (portrait ? 78 : 62) + shake * 6 + (player.grounded ? 0 : 3) + fovKick;
   speedFx.style.opacity = String(gust * 0.9);
   camera.updateProjectionMatrix();
+
+  // moving hazards: draw, and place the cars' engines around the listener
+  hazardView.update(hazards, course, o, player.s, now);
+  camera.updateMatrixWorld();
+  const carSounds = [];
+  for (const car of hazards.cars) {
+    const c = course.sample(car.s);
+    const wp = new THREE.Vector3(c.x + Math.cos(c.psi) * car.d - o.x, c.y + 0.8 - o.y, c.z + Math.sin(c.psi) * car.d - o.z);
+    const dist = wp.distanceTo(camera.position);
+    const prev = carDist.get(car.id) ?? dist;
+    carDist.set(car.id, dist);
+    if (dist > 220) continue;
+    const l = wp.applyMatrix4(camera.matrixWorldInverse);
+    carSounds.push({ id: car.id, x: l.x, y: l.y, z: l.z, speed: car.f.len, radial: dt > 0 ? (prev - dist) / dt : 0 });
+  }
+  sfx.cars(riding ? carSounds : []);
 
   renderer.render(scene, camera);
 
