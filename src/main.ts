@@ -4,11 +4,19 @@ import { World } from './world';
 import { Player, tuning, CrashReason } from './player';
 import { Input } from './input';
 import { Sfx } from './audio';
+import { Net } from './net';
+import { Ghosts } from './ghosts';
+import { FLAG_AIR, FLAG_ALIVE } from '../shared/protocol';
 import { FOG_COLOR, makeMountains, makeSky } from './backdrop';
 
 const params = new URLSearchParams(location.search);
 const debug = params.has('debug');
 const fixedSeed = params.has('seed') ? Number(params.get('seed')) | 0 : null;
+// online: ?room=NAME joins that room on the relay (?relay=wss://... overrides the build-time URL)
+const roomName = (params.get('room') ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+const relayBase = params.get('relay') ?? (import.meta.env.VITE_RELAY_URL as string | undefined) ?? '';
+const myName = localStorage.getItem('dh_name') || `rider${Math.floor(Math.random() * 900 + 100)}`;
+localStorage.setItem('dh_name', myName);
 const startS = Math.max(0, Number(params.get('start') ?? 0) || 0); // debug: begin far down the course
 
 if (params.has('eruda')) {
@@ -56,13 +64,18 @@ scene.add(mountains);
 // ---------- run state ----------
 type State = 'ready' | 'running' | 'dead';
 let state: State = 'ready';
+let roomSeed: number | null = null;
+const ghosts = new Ghosts();
+scene.add(ghosts.group);
+const net = roomName && relayBase ? new Net(`${relayBase.replace(/\/$/, '')}/room/${roomName}`, myName) : null;
+if (net) net.onWelcome = (seed) => { roomSeed = seed; newRun(); };
 let course: Course, world: World, player: Player;
 let overShownAt = 0;
 let best = Number(localStorage.getItem('dh_best') || 0);
 
 function newRun(): void {
   if (world) { scene.remove(world.group); world.dispose(); }
-  const seed = fixedSeed ?? ((Math.random() * 0x7fffffff) | 0);
+  const seed = roomSeed ?? fixedSeed ?? ((Math.random() * 0x7fffffff) | 0);
   course = new Course(seed);
   world = new World(course);
   scene.add(world.group);
@@ -82,6 +95,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) sfx.s
 const input = new Input(document.body, $('zl'), $('zr'));
 input.onPress = () => {
   sfx.start();
+  if (state === 'ready' && net && roomSeed === null) return; // wait for the room's course
   if (state === 'ready') {
     (navigator as unknown as { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); state = 'running'; $('start').style.display = 'none'; }
   else if (state === 'dead' && performance.now() - overShownAt > 700) { newRun(); state = 'running'; }
@@ -122,6 +136,7 @@ if (debug) {
   });
 }
 
+const netEl = $('net');
 const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vignette'), msg = $('msg');
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
@@ -165,6 +180,15 @@ function frame(now: number) {
     overShownAt = now;
   }
   world.update(player.s);
+  if (net) {
+    const road = course.sample(player.s);
+    const yaw = Math.atan2(Math.sin(player.psi - road.psi), Math.cos(player.psi - road.psi));
+    const h = player.y - course.groundY(player.s, player.d);
+    if (state !== 'ready') net.sendState(now, [player.s, player.d, h, yaw, player.lean, player.v, (player.alive ? FLAG_ALIVE : 0) | (player.grounded ? 0 : FLAG_AIR)]);
+    ghosts.update(net.peers, course, world.origin, now);
+    netEl.textContent = net.status === 'online' ? `ONLINE ${roomName} · ${net.peers.size + 1}人`
+      : net.status === 'full' ? 'ルームが満員です' : net.status === 'offline' ? 'オフライン(接続が切れました)' : '接続中…';
+  }
   sfx.update(player.v, player.grounded, player.alive);
   if (state === 'running') {
     qAcc += dt; qN++;

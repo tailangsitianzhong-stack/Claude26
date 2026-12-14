@@ -8,6 +8,12 @@
 - 開発: `npm install --include=dev` → `npm run dev` / `npm test` / `npm run build`
 - 公開: GitHub Pages(main へのマージで自動デプロイ)。設定 → Pages → Source を **GitHub Actions** にする
 
+## オンライン(中継サーバ)
+- `server/` = Cloudflare Workers + Durable Objects の中継(ルームごとにシード配布と状態転送のみ)
+- ローカル確認: `cd server && npm install --include=dev && npm run dev` → ゲームを `?room=test&relay=ws://localhost:8787` で開く
+- 本番: GitHub の Secrets に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID`、Variables に `RELAY_URL`(例 `wss://downhill-relay.xxxx.workers.dev`)を登録すると、main へのマージで自動デプロイ
+- 遊び方(M5時点): 同じ `?room=名前` を付けた URL を開いた人同士が同じコースを走り、互いが見える
+
 ## ロードマップ
 M0 環境 ✅ / M1 走行プロトタイプ ✅ / M2 無限コース強化 ✅ / M3 転倒・ジャンプ・障害物 ✅ / M4 音・軽量化 ✅ /
-M5 中継サーバ(Cloudflare Workers + Durable Objects) / M6 ランダムマッチ・ゴール付きレース / M7 仕上げ
+M5 中継サーバ(Cloudflare Workers + Durable Objects) ✅ / M6 ランダムマッチ・ゴール付きレース / M7 仕上げ
