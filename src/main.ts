@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { Course } from './course';
 import { World } from './world';
-import { Player, tuning } from './player';
+import { Player, tuning, CrashReason } from './player';
 import { Input } from './input';
 import { FOG_COLOR, makeMountains, makeSky } from './backdrop';
 
 const params = new URLSearchParams(location.search);
 const debug = params.has('debug');
-const seed = Number(params.get('seed') ?? 12345) | 0;
+const fixedSeed = params.has('seed') ? Number(params.get('seed')) | 0 : null;
+const startS = Math.max(0, Number(params.get('start') ?? 0) || 0); // debug: begin far down the course
 
 if (params.has('eruda')) {
   const s = document.createElement('script');
@@ -16,7 +17,8 @@ if (params.has('eruda')) {
   document.head.appendChild(s);
 }
 
-const canvas = document.getElementById('game') as HTMLCanvasElement;
+const $ = (id: string) => document.getElementById(id)!;
+const canvas = $('game') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 const scene = new THREE.Scene();
@@ -40,83 +42,144 @@ stem.position.set(0, -0.01, 0.12);
 for (const x of [-0.25, 0.25]) {
   const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.1, 6), new THREE.MeshLambertMaterial({ color: 0xff7a2f }));
   grip.rotation.z = Math.PI / 2;
-  grip.position.set(x * 1.0, 0, 0);
+  grip.position.set(x, 0, 0);
   bars.add(grip);
 }
 bars.add(bar, stem);
 bars.position.set(0, -0.5, -0.8);
 camera.add(bars);
 
-const course = new Course(seed);
-const world = new World(course);
-scene.add(world.group);
-const mountains = makeMountains(seed);
+const mountains = makeMountains(1);
 scene.add(mountains);
-const player = new Player(course);
-player.s = Math.max(0, Number(params.get('start') ?? 0) || 0); // debug: begin far down the course
-const input = new Input(document.body, document.getElementById('zl')!, document.getElementById('zr')!);
 
-let running = false;
-const startEl = document.getElementById('start')!;
-input.onFirstInput = () => {
-  if (!running) { running = true; startEl.style.display = 'none'; }
+// ---------- run state ----------
+type State = 'ready' | 'running' | 'dead';
+let state: State = 'ready';
+let course: Course, world: World, player: Player;
+let overShownAt = 0;
+let best = Number(localStorage.getItem('dh_best') || 0);
+
+function newRun(): void {
+  if (world) { scene.remove(world.group); world.dispose(); }
+  const seed = fixedSeed ?? ((Math.random() * 0x7fffffff) | 0);
+  course = new Course(seed);
+  world = new World(course);
+  scene.add(world.group);
+  player = new Player(course, startS, 0);
+  player.v = 4;
+  pitch = -0.1; roll = 0; camDrop = 0;
+  $('over').style.display = 'none';
+}
+
+const input = new Input(document.body, $('zl'), $('zr'));
+input.onPress = () => {
+  if (state === 'ready') { state = 'running'; $('start').style.display = 'none'; }
+  else if (state === 'dead' && performance.now() - overShownAt > 700) { newRun(); state = 'running'; }
+};
+
+const REASON: Record<CrashReason, string> = {
+  turn: '急カーブを速いまま曲がりすぎた',
+  offroad: 'コースから外れた',
+  obstacle: '障害物に衝突した',
+  pit: '穴に落ちた',
+  wall: '段差に激突した',
 };
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
-  camera.fov = w / h < 1 ? 78 : 62; // portrait gets a taller field of view
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
 resize();
 
 if (debug) {
-  document.getElementById('fps')!.style.display = 'block';
+  $('fps').style.display = 'block';
   import('lil-gui').then(({ default: GUI }) => {
-    const gui = new GUI({ title: 'tuning', width: 220 });
-    gui.add(tuning, 'accel', 0, 12, 0.1);
+    const gui = new GUI({ title: 'tuning', width: 230 });
+    gui.add(tuning, 'slopeAccel', 10, 80, 1);
     gui.add(tuning, 'drag', 0.002, 0.03, 0.0005);
-    gui.add(tuning, 'maxYaw', 0.1, 1.2, 0.01);
-    gui.add(tuning, 'yawResponse', 1, 12, 0.1);
+    gui.add(tuning, 'maxTurn', 0.3, 2, 0.05);
+    gui.add(tuning, 'leanBuild', 0.5, 5, 0.1);
+    gui.add(tuning, 'leanDecay', 0.5, 8, 0.1);
+    gui.add(tuning, 'assist', 0, 1, 0.05);
+    gui.add(tuning, 'gripLimit', 4, 30, 0.5);
+    gui.add(tuning, 'gravity', 6, 30, 0.5);
+    gui.add(tuning, 'jumpSpeed', 2, 12, 0.1);
     gui.domElement.style.top = '64px';
     gui.close();
   });
 }
 
-const speedEl = document.getElementById('speed')!;
-const distEl = document.getElementById('dist')!;
-const fpsEl = document.getElementById('fps')!;
+const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vignette'), msg = $('msg');
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
-let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1;
+let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
+
+function showMsg(t: string, ms = 700) { msg.textContent = t; msg.style.opacity = '1'; msgUntil = performance.now() + ms; }
+let wasGrounded = true;
+
+newRun();
 
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (running) player.step(dt, input.steer);
+
+  if (state !== 'ready') {
+    const jump = input.consumeJump();
+    player.step(dt, input.steer, jump);
+    if (state === 'running' && !player.alive) { state = 'dead'; if (navigator.vibrate) navigator.vibrate(120); }
+    if (!wasGrounded && player.grounded && player.alive && player.airTime > 0.6) showMsg('NICE JUMP!');
+    wasGrounded = player.grounded;
+  }
+  if (state === 'dead' && !$('over').style.display.includes('flex') && player.crashTime > 1.3) {
+    const dist = Math.round(player.s - startS);
+    if (dist > best) { best = dist; localStorage.setItem('dh_best', String(best)); }
+    $('why').textContent = player.crash ? REASON[player.crash] : '';
+    $('score').textContent = String(dist);
+    $('best').textContent = `ベスト ${best} m`;
+    $('over').style.display = 'flex';
+    overShownAt = now;
+  }
   world.update(player.s);
 
+  // ---- camera ----
   player.pose(pose);
-  bob += player.v * dt * 1.6;
-  const shake = Math.min(1, player.v / 25);
   const o = world.origin; // floating origin: render relative to the current chunk
-  camera.position.set(pose.x - o.x, pose.y - o.y + 1.45 + Math.sin(bob) * 0.015 * shake, pose.z - o.z);
+  bob += player.v * dt * 1.6;
+  const shake = Math.min(1, player.v / 22) * (player.grounded && player.alive ? 1 : 0);
+  const eye = 1.45 - camDrop;
+  camera.position.set(pose.x - o.x, pose.y - o.y + eye + Math.sin(bob) * 0.015 * shake, pose.z - o.z);
   mountains.position.set(camera.position.x, camera.position.y - 15, camera.position.z);
-  pitch += (-(course.slope(player.s) * 0.85) - 0.03 - pitch) * Math.min(1, dt * 3);
+
+  const pitchTarget = player.alive ? Math.atan2(player.vy, Math.max(4, player.v)) * 0.9 - 0.03 : -0.7;
+  pitch += (pitchTarget - pitch) * Math.min(1, dt * (player.alive ? 4 : 2.5));
+  const rollTarget = player.alive ? -player.lean * 0.12 * Math.min(1, player.v / 15) : player.crashSide * -1.35;
+  roll += (rollTarget - roll) * Math.min(1, dt * (player.alive ? 8 : 4));
+  if (!player.alive) camDrop += (1.0 - camDrop) * Math.min(1, dt * 3);
   camera.rotation.y = -pose.heading;
   camera.rotation.x = pitch;
-  camera.rotation.z = -player.steerSmooth * 0.1 * shake;
-  bars.rotation.y = -player.steerSmooth * 0.25;
-  camera.fov = (window.innerWidth / window.innerHeight < 1 ? 78 : 62) + shake * 6;
+  camera.rotation.z = roll;
+  bars.rotation.y = -player.lean * 0.25;
+  bars.visible = player.alive;
+  const portrait = window.innerWidth / window.innerHeight < 1;
+  camera.fov = (portrait ? 78 : 62) + shake * 6 + (player.grounded ? 0 : 3);
   camera.updateProjectionMatrix();
 
   renderer.render(scene, camera);
+
+  // ---- HUD ----
   speedEl.textContent = String(Math.round(player.v * 3.6));
-  distEl.textContent = String(Math.round(player.s));
+  distEl.textContent = String(Math.max(0, Math.round(player.s - startS)));
+  const warn = player.alive ? Math.max(0, (player.strain - 0.6) / 0.4) : 0;
+  vig.style.opacity = String(Math.min(1, warn));
+  if (msgUntil && now > msgUntil) { msg.style.opacity = '0'; msgUntil = 0; }
   if (debug) {
     fpsAcc += dt; fpsN++;
-    if (fpsAcc > 0.5) { fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps  s=${player.s | 0}  chunks=${world.chunkCount}`; fpsAcc = 0; fpsN = 0; }
+    if (fpsAcc > 0.5) {
+      fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps s=${player.s | 0} d=${player.d.toFixed(1)} strain=${player.strain.toFixed(2)} ${player.crash ?? ''}`;
+      fpsAcc = 0; fpsN = 0;
+    }
   }
   requestAnimationFrame(frame);
 }

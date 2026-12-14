@@ -25,6 +25,17 @@
     #zones div { flex: 1; display: flex; align-items: flex-end; padding-bottom: calc(24px + env(safe-area-inset-bottom));
       justify-content: center; font-size: 40px; color: rgba(255,255,255,.0); transition: color .1s, background .1s; }
     #zones div.on { color: rgba(255,255,255,.7); background: rgba(255,255,255,.12); }
+    #vignette { position: fixed; inset: 0; pointer-events: none; opacity: 0;
+      background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.75) 100%); }
+    #msg { position: fixed; left: 0; right: 0; top: 30%; text-align: center; color: #fff; font-weight: 900; font-size: 30px;
+      text-shadow: 0 2px 8px rgba(0,0,0,.6); pointer-events: none; opacity: 0; transition: opacity .15s; }
+    #over { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+      background: rgba(20,10,10,.55); color: #fff; text-align: center; gap: 8px; }
+    #over h2 { margin: 0; font-size: 30px; }
+    #over .why { font-size: 16px; opacity: .9; }
+    #over .score { font-size: 54px; font-weight: 900; line-height: 1.1; }
+    #over .best { font-size: 14px; opacity: .85; }
+    #over .go { margin-top: 14px; padding: 12px 28px; border-radius: 999px; background: #ff7a2f; font-weight: 800; font-size: 18px; }
     #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
       background: rgba(20,40,70,.45); color: #fff; text-align: center; gap: 10px; }
     #start h1 { margin: 0; font-size: 34px; letter-spacing: .04em; text-shadow: 0 2px 8px rgba(0,0,0,.5); }
@@ -36,10 +47,19 @@
   <canvas id="game"></canvas>
   <div id="hud"><div><div class="big" id="speed">0</div><small>km/h</small></div><div style="text-align:right"><div class="big" id="dist">0</div><small>m</small></div></div>
   <div id="zones"><div id="zl">◀</div><div id="zr">▶</div></div>
+  <div id="vignette"></div>
+  <div id="msg"></div>
   <div id="fps"></div>
+  <div id="over">
+    <h2>転倒!</h2>
+    <div class="why" id="why"></div>
+    <div class="score"><span id="score">0</span> m</div>
+    <div class="best" id="best"></div>
+    <div class="go">TAP TO RETRY</div>
+  </div>
   <div id="start">
     <h1>DOWNHILL RIDE</h1>
-    <p>画面の左を押す = 左へ<br />画面の右を押す = 右へ</p>
+    <p>画面の左を押し続ける = 左へ(長いほど鋭く曲がる)<br />画面の右を押し続ける = 右へ<br />上へスワイプ = ジャンプ<br />速いまま急に曲がると転倒!</p>
     <div class="go">TAP TO START</div>
   </div>
   <script type="module" src="/src/main.ts"></script>

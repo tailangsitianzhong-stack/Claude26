@@ -1,11 +1,7 @@
 import * as THREE from 'three';
-import { Course, ROAD_HALF, STEP } from './course';
+import { Course, ROAD_HALF, STEP, CHUNK_LEN, ROWS, COLS, FEATURE_FULL, Kind } from './course';
 import { mulberry32, valueNoise } from './rng';
 
-export const CHUNK_LEN = 48;                // m
-const ROWS = CHUNK_LEN / STEP;              // rows per chunk
-// lateral vertex columns: road has centre + edge lines, then shoulder, grass, rock
-const COLS = [-36, -24, -15, -9, -5, -ROAD_HALF, -(ROAD_HALF - 0.25), -0.15, 0.15, ROAD_HALF - 0.25, ROAD_HALF, 5, 9, 15, 24, 36];
 const AHEAD = 6;                            // chunks kept in front of the rider
 const BEHIND = 1;
 const POLE_D = 5.4;                         // lateral position of roadside poles
@@ -20,6 +16,9 @@ const matFoliage = new THREE.MeshLambertMaterial({ flatShading: true });
 const matTrunk = new THREE.MeshLambertMaterial({ color: 0x5b4030, flatShading: true });
 const matRock = new THREE.MeshLambertMaterial({ flatShading: true });
 const matPole = new THREE.MeshLambertMaterial({ flatShading: true });
+const logGeo = new THREE.CylinderGeometry(0.28, 0.28, 1, 7).rotateZ(Math.PI / 2); // axis along local x
+const matLog = new THREE.MeshLambertMaterial({ color: 0x7a4f2b, flatShading: true });
+const matObstacleRock = new THREE.MeshLambertMaterial({ color: 0x8a8478, flatShading: true });
 const matTerrain = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 
 /**
@@ -37,6 +36,16 @@ export class World {
   constructor(readonly course: Course) {}
 
   get chunkCount(): number { return this.chunks.size; }
+
+  /** Free every chunk's GPU resources (used when a new run begins). */
+  dispose(): void {
+    for (const c of this.chunks.values()) {
+      this.group.remove(c.group);
+      c.geoms.forEach((g) => g.dispose());
+      c.meshes.forEach((m) => m.dispose());
+    }
+    this.chunks.clear();
+  }
 
   update(s: number): void {
     const cur = Math.floor(Math.max(0, s) / CHUNK_LEN);
@@ -72,6 +81,7 @@ export class World {
     const base = new THREE.Vector3();
     { const b = course.sample(s0); base.set(b.x, b.y, b.z); }
     const nC = COLS.length;
+    const info = course.chunkInfo(idx);
 
     // vertex grid (relative to the chunk base)
     const grid: THREE.Vector3[] = [];
@@ -81,7 +91,7 @@ export class World {
       const cos = Math.cos(c.psi), sin = Math.sin(c.psi);
       for (let k = 0; k < nC; k++) {
         const d = COLS[k];
-        grid.push(new THREE.Vector3(c.x + cos * d - base.x, c.y + course.terrainOffset(s, d) - base.y, c.z + sin * d - base.z));
+        grid.push(new THREE.Vector3(c.x + cos * d - base.x, c.y + course.terrainOffset(s, d) + (Math.abs(d) <= FEATURE_FULL ? info.rowH[r] : 0) - base.y, c.z + sin * d - base.z));
       }
     }
 
@@ -99,7 +109,10 @@ export class World {
         const mid = (COLS[k] + COLS[k + 1]) / 2;
         const a = Math.abs(mid);
         const n = valueNoise(s * 0.2 + k * 7, mid * 0.2, course.seed + 11);
-        if (a < 0.2) color.setHex(dash ? 0xe8e8e0 : 0x6a6a74);
+        const kind = info.rowKind[r] || info.rowKind[r + 1];
+        if (a < FEATURE_FULL && kind === Kind.Ramp) color.setHex(0xb07a3c).offsetHSL(0, 0, (n - 0.5) * 0.08);
+        else if (a < FEATURE_FULL && kind === Kind.Pit) color.setHex(0x2a2018);
+        else if (a < 0.2) color.setHex(dash ? 0xe8e8e0 : 0x6a6a74);
         else if (a < ROAD_HALF - 0.25) color.setHex(Math.floor(s / 6) % 2 ? 0x6e6e78 : 0x64646e);
         else if (a < ROAD_HALF) color.setHex(0xdcdcd4);
         else if (a < 5) color.setHex(0x9a8560);
@@ -136,7 +149,7 @@ export class World {
     const trunks = new THREE.InstancedMesh(treeTrunk, matTrunk, nTrees);
     for (let i = 0; i < nTrees; i++) {
       const s = s0 + rng() * CHUNK_LEN;
-      const d = (rng() < 0.5 ? -1 : 1) * (8 + rng() * 24);
+      const d = (rng() < 0.5 ? -1 : 1) * (10.5 + rng() * 22);
       place(s, d, -0.25);
       const k = 0.8 + rng() * 0.9;
       q.setFromAxisAngle(up, rng() * 6.28);
@@ -148,7 +161,7 @@ export class World {
     const rocks = new THREE.InstancedMesh(rockGeo, matRock, nRocks);
     for (let i = 0; i < nRocks; i++) {
       const s = s0 + rng() * CHUNK_LEN;
-      const d = (rng() < 0.5 ? -1 : 1) * (7 + rng() * 22);
+      const d = (rng() < 0.5 ? -1 : 1) * (10 + rng() * 20);
       place(s, d, 0.1);
       const k = 0.5 + rng() * 1.6;
       q.setFromEuler(new THREE.Euler(rng() * 3, rng() * 3, rng() * 3));
@@ -174,8 +187,28 @@ export class World {
       meshes.push(im);
     }
 
+    // hazards: logs and boulders sitting on the road (ramps/pits are part of the terrain mesh)
+    const hazards: THREE.Mesh[] = [];
+    for (const f of info.features) {
+      if (f.type === 'log') {
+        const mid = (f.d0 + f.d1) / 2, c = course.sample(f.s);
+        const log = new THREE.Mesh(logGeo, matLog);
+        log.scale.set(f.d1 - f.d0, 1, 1);
+        log.rotation.y = -c.psi;
+        log.position.set(c.x + Math.cos(c.psi) * mid - base.x, c.y + 0.28 - base.y, c.z + Math.sin(c.psi) * mid - base.z);
+        hazards.push(log);
+      } else if (f.type === 'rock') {
+        const c = course.sample(f.s);
+        const rock = new THREE.Mesh(rockGeo, matObstacleRock);
+        rock.scale.set(f.len * 1.1, f.len * 0.95, f.len * 1.1);
+        rock.rotation.set(0.4, f.s, 0.3);
+        rock.position.set(c.x + Math.cos(c.psi) * f.d0 - base.x, c.y + f.len * 0.55 - base.y, c.z + Math.sin(c.psi) * f.d0 - base.z);
+        hazards.push(rock);
+      }
+    }
+
     const group = new THREE.Group();
-    group.add(terrain, ...meshes);
+    group.add(terrain, ...meshes, ...hazards);
     group.position.copy(base).sub(this.origin);
     this.group.add(group);
     return { group, base, geoms: [geo], meshes };

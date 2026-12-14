@@ -2,21 +2,43 @@ import { mulberry32, valueNoise } from './rng';
 
 /** Road half width (m). Whole road is 2*ROAD_HALF wide. */
 export const ROAD_HALF = 3;
-/** Distance between stored centerline samples (m). */
+/** Distance between stored centerline samples / mesh rows (m). */
 export const STEP = 2;
-const KMAX = 1 / 55; // tightest curvature of the centerline (1/m)
+export const CHUNK_LEN = 48;                 // m
+export const ROWS = CHUNK_LEN / STEP;        // mesh rows per chunk
+/** Lateral mesh columns: road centre + edge lines, shoulder, grass, rock. */
+export const COLS = [-36, -24, -15, -9, -5, -ROAD_HALF, -(ROAD_HALF - 0.25), -0.15, 0.15, ROAD_HALF - 0.25, ROAD_HALF, 5, 9, 15, 24, 36];
+/** Obstacles/ramps are full width up to this lateral distance, then fade out by FEATURE_FADE. */
+export const FEATURE_FULL = 5;
+export const FEATURE_FADE = 9;
+const KMAX = 1 / 55;                          // tightest curvature of the centerline (1/m)
+export const RAMP_H = 2.4;                    // height of a jump ramp lip
+export const PIT_DEPTH = 3;
+/** No hazards before this distance, so every run starts calmly. */
+const SAFE_START = 110;
 
 export interface CoursePoint { x: number; y: number; z: number; psi: number }
 
+export type FeatureType = 'log' | 'rock' | 'ramp' | 'pit';
+export interface Feature {
+  type: FeatureType;
+  s: number;      // start distance (ramp/pit: first row), or centre for log/rock
+  len: number;    // along-road length (ramp/pit), thickness (log) or radius (rock)
+  d0: number; d1: number; // lateral extent (logs); rocks use d0 as centre
+}
+export enum Kind { None = 0, Ramp = 1, Pit = 2 }
+export interface ChunkInfo { features: Feature[]; rowH: Float32Array; rowKind: Uint8Array }
+
 /**
- * Infinite downhill centerline, generated deterministically from a seed.
+ * Infinite downhill course, generated deterministically from a seed.
  * Heading psi: forward = (sin psi, 0, -cos psi), right = (cos psi, 0, sin psi).
- * Points are produced strictly in order, so every client gets identical data.
+ * Everything here (centerline, terrain, hazards) is a pure function of the seed, so all clients agree.
  */
 export class Course {
   readonly seed: number;
   private xs = [0]; private ys = [0]; private zs = [0]; private psis = [0];
   private p: number[];
+  private infos = new Map<number, ChunkInfo>();
 
   constructor(seed: number) {
     this.seed = seed;
@@ -67,5 +89,80 @@ export class Course {
     const ramp = Math.min(off / 8, 1);
     const side = d < 0 ? 1.25 : 0.9; // left side is steeper
     return off * off * 0.0045 * side + 0.15 * off * ramp + n * 5 * ramp;
+  }
+
+  /** Hazards for one chunk: logs, rocks, ramps and pits, plus the per-row height they add to the road. */
+  chunkInfo(idx: number): ChunkInfo {
+    let info = this.infos.get(idx);
+    if (info) return info;
+    const s0 = idx * CHUNK_LEN;
+    const rowH = new Float32Array(ROWS + 1);
+    const rowKind = new Uint8Array(ROWS + 1);
+    const features: Feature[] = [];
+    const rng = mulberry32(this.seed * 31337 + idx * 7919 + 17);
+    const density = Math.min(0.9, 0.4 + s0 / 5000);
+    // two slots per chunk; every feature ends well before the chunk boundary
+    for (const slotRow of [2, 15]) {
+      const roll = rng(), pick = rng(), a = rng(), b = rng();
+      if (s0 + slotRow * STEP < SAFE_START || roll > density) continue;
+      const sc = s0 + slotRow * STEP;
+      const addRamp = (ra: number) => {
+        for (let i = 0; i <= 4; i++) { rowH[ra + i] = RAMP_H * i / 4; rowKind[ra + i] = Kind.Ramp; }
+        features.push({ type: 'ramp', s: s0 + ra * STEP, len: 4 * STEP, d0: -FEATURE_FULL, d1: FEATURE_FULL });
+      };
+      const addPit = (pa: number) => {
+        for (let i = 0; i < 2; i++) { rowH[pa + i] = -PIT_DEPTH; rowKind[pa + i] = Kind.Pit; }
+        features.push({ type: 'pit', s: s0 + pa * STEP, len: 2 * STEP, d0: -FEATURE_FULL, d1: FEATURE_FULL });
+      };
+      if (pick < 0.28) {            // log lying across part (or all) of the road
+        const full = a < 0.3;
+        const w = full ? 2 * FEATURE_FULL : 2.8 + b * 2.4;
+        const c = full ? 0 : (a - 0.65) * 2 * (ROAD_HALF - w / 2 + 2.5);
+        features.push({ type: 'log', s: sc + 2, len: 0.55, d0: c - w / 2, d1: c + w / 2 });
+      } else if (pick < 0.5) {      // boulder in the lane
+        features.push({ type: 'rock', s: sc + 2, len: 0.7 + b * 0.5, d0: (a - 0.5) * 2 * (ROAD_HALF - 0.4), d1: 0 });
+      } else if (pick < 0.65) {     // ramp on its own: fun, optional air time
+        addRamp(slotRow);
+      } else if (pick < 0.8) {      // pit you must jump
+        addPit(slotRow + 1);
+      } else {                      // ramp that launches you over a pit
+        addRamp(slotRow);
+        addPit(slotRow + 7);
+      }
+    }
+    info = { features, rowH, rowKind };
+    this.infos.set(idx, info);
+    if (this.infos.size > 64) this.infos.delete(this.infos.keys().next().value as number);
+    return info;
+  }
+
+  /** Extra height from ramps/pits at distance s (interpolated between rows, exactly like the mesh). */
+  featureHeight(s: number, d: number): number {
+    const idx = Math.floor(Math.max(0, s) / CHUNK_LEN);
+    const info = this.chunkInfo(idx);
+    const r = (s - idx * CHUNK_LEN) / STEP;
+    const i = Math.min(ROWS - 1, Math.max(0, Math.floor(r))), t = Math.min(1, Math.max(0, r - i));
+    const h = info.rowH[i] + (info.rowH[i + 1] - info.rowH[i]) * t;
+    const a = Math.abs(d);
+    const w = a <= FEATURE_FULL ? 1 : a < FEATURE_FADE ? 1 - (a - FEATURE_FULL) / (FEATURE_FADE - FEATURE_FULL) : 0;
+    return h * w;
+  }
+
+  /** Terrain offset interpolated across mesh columns, so physics matches what is drawn. */
+  private terrainLerp(s: number, d: number): number {
+    if (Math.abs(d) <= ROAD_HALF) return 0;
+    if (d <= COLS[0]) return this.terrainOffset(s, COLS[0]);
+    if (d >= COLS[COLS.length - 1]) return this.terrainOffset(s, COLS[COLS.length - 1]);
+    let k = 0;
+    while (COLS[k + 1] < d) k++;
+    const t = (d - COLS[k]) / (COLS[k + 1] - COLS[k]);
+    const a = this.terrainOffset(s, COLS[k]), b = this.terrainOffset(s, COLS[k + 1]);
+    return a + (b - a) * t;
+  }
+
+  /** Ground height (world y) at road coordinates (s, d). */
+  groundY(s: number, d: number): number {
+    const c = this.sample(s);
+    return c.y + this.terrainLerp(s, d) + this.featureHeight(s, d);
   }
 }
