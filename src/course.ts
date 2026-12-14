@@ -30,6 +30,33 @@ export interface Feature {
 export const TREE_START = 260, CAR_START = 320;
 /** A car starts this far ahead of its trigger point and drives up the road toward the rider. */
 export const CAR_AHEAD = 230;
+type Pat = 'none' | 'log' | 'logfull' | 'rock' | 'ramp' | 'pit' | 'combo';
+interface Plan { pat: Pat; r0: number; a: number; b: number; light2: Pat; l2row: number; l2a: number; l2b: number }
+const HEAVY = new Set<Pat>(['pit', 'logfull', 'ramp', 'combo']);
+const LONG_HEAVY = new Set<Pat>(['ramp', 'combo']);
+/** Ramp+pit combos need ~60 km/h to clear, so they only appear once a rider has had time to get up to speed. */
+export const COMBO_START = 400;
+/** Where an oncoming car (triggered at s) meets a rider at normal speed. */
+export const CAR_MEET = 150;
+
+/** Gap rules between two hazards (in either order). Lengths are along the road; a log's `len` is its thickness. */
+export function spacingOk(a: { type: string; s: number; len: number; full?: boolean }, b: { type: string; s: number; len: number; full?: boolean }): boolean {
+  const [x, y] = a.s <= b.s ? [a, b] : [b, a];
+  const after = (f: typeof a) => f.type === 'ramp' ? f.s + f.len + 30 : f.type === 'pit' || f.type === 'rock' ? f.s + f.len : f.type === 'tree' ? f.s + 3 : f.s + 1;
+  const before = (f: typeof a) => f.type === 'rock' ? f.s - f.len : f.type === 'tree' ? f.s - 3 : f.s;
+  const heavyEnd = x.type === 'pit' || x.type === 'ramp' || x.full === true;
+  const need = x.type === 'ramp' ? 12 : heavyEnd ? 36 : 14;
+  const needBefore = y.type === 'pit' || y.type === 'ramp' || y.full === true ? 24 : 0;
+  // the pit of a ramp+pit combo belongs to the ramp: it is meant to be jumped over from the lip
+  if (x.type === 'ramp' && y.type === 'pit' && y.s - x.s < 16) return true;
+  return before(y) - after(x) >= Math.max(need, needBefore);
+}
+
+/** Feature -> what spacingOk needs. */
+export function spacingOf(f: Feature): { type: string; s: number; len: number; full: boolean } {
+  return { type: f.type, s: f.s, len: f.len, full: f.type === 'log' && f.d1 - f.d0 >= 2 * FEATURE_FULL - 0.01 };
+}
+
 export enum Kind { None = 0, Ramp = 1, Pit = 2 }
 export interface ChunkInfo { features: Feature[]; rowH: Float32Array; rowKind: Uint8Array }
 
@@ -96,7 +123,98 @@ export class Course {
     return off * off * 0.0045 * side + 0.15 * off * ramp + n * 5 * ramp;
   }
 
-  /** Hazards for one chunk: logs, rocks, ramps and pits, plus the per-row height they add to the road. */
+  // ------------------------------------------------------------------------------------------
+  // Hazard layout. One main pattern per chunk plus an optional light one, with spacing rules so a
+  // rider at normal speed can always clear everything (see tests/layout.test.ts):
+  //  - "heavy" = pit, full-width log, ramp, ramp+pit combo (needs a jump or is a forced launch)
+  //  - ramps/combos (long heavy) leave the whole next chunk empty: the landing zone
+  //  - two heavy patterns never follow each other in adjacent chunks
+  //  - the main pattern starts at row 4..6 so the previous chunk's light slot is >= 24 m away
+  //  - the light slot (rock / partly blocking log) only exists when the main pattern is none
+  //  - heavy hazards keep clear of where an oncoming car will pass
+  // ------------------------------------------------------------------------------------------
+  private plans = new Map<number, Plan>();
+
+  private rawPlan(idx: number): Plan {
+    const s0 = idx * CHUNK_LEN;
+    const rng = mulberry32(this.seed * 31337 + idx * 7919 + 17);
+    const roll = rng(), pick = rng(), a = rng(), b = rng(), rowRoll = rng(), l2roll = rng(), l2pick = rng(), l2a = rng(), l2b = rng();
+    const density = Math.min(0.85, 0.45 + s0 / 6000);
+    let pat: Pat = 'none';
+    if (roll < density) {
+      if (pick < 0.22) pat = a < 0.3 ? 'logfull' : 'log';
+      else if (pick < 0.42) pat = 'rock';
+      else if (pick < 0.58) pat = 'ramp';
+      else if (pick < 0.80) pat = 'pit';
+      else pat = s0 >= COMBO_START ? 'combo' : 'pit';
+    }
+    const r0 = 4 + Math.floor(rowRoll * 3);
+    const light2: Pat = l2roll < density * 0.55 ? (l2pick < 0.5 ? 'rock' : 'log') : 'none';
+    return { pat, r0, a, b, light2, l2row: 13 + Math.floor(l2pick * 2), l2a, l2b };
+  }
+
+  /**
+   * The plan actually used for a chunk, after the neighbour / car / goal rules. A chunk only depends on
+   * the one before it, and only when that one holds a heavy pattern, so we walk back to the start of such
+   * a run and build forward: the result never depends on the order chunks were asked for.
+   */
+  private plan(idx: number): Plan {
+    const cached = this.plans.get(idx);
+    if (cached) return cached;
+    let lo = idx;
+    while (lo > 0 && !this.plans.has(lo - 1) && HEAVY.has(this.rawPlan(lo - 1).pat)) lo--;
+    let pl!: Plan;
+    for (let i = lo; i <= idx; i++) pl = this.buildPlan(i);
+    return pl;
+  }
+
+  private buildPlan(idx: number): Plan {
+    const cached = this.plans.get(idx);
+    if (cached) return cached;
+    const pl = this.rawPlan(idx);
+    const s0 = idx * CHUNK_LEN;
+    if (s0 + pl.r0 * STEP < SAFE_START) { pl.pat = 'none'; pl.light2 = 'none'; }
+    if (idx > 0) {
+      const prev = this.plans.get(idx - 1)?.pat ?? 'none';  // (a missing previous plan was not heavy)
+      if (LONG_HEAVY.has(prev)) { pl.pat = 'none'; pl.light2 = 'none'; }
+      else if (HEAVY.has(prev) && HEAVY.has(pl.pat)) pl.pat = 'none';
+    }
+    if (HEAVY.has(pl.pat) && this.nearCarMeeting(s0 + pl.r0 * STEP + 8)) pl.pat = 'none';
+    if (pl.pat !== 'none') pl.light2 = 'none';
+    const end = s0 + (pl.pat === 'combo' ? pl.r0 + 10 : pl.pat === 'ramp' ? pl.r0 + 5 : pl.r0 + 3) * STEP;
+    if (this.goal !== null && end + 12 > this.goal - 25) pl.pat = 'none';
+    if (this.goal !== null && s0 + (pl.l2row + 2) * STEP + 12 > this.goal - 25) pl.light2 = 'none';
+    this.plans.set(idx, pl);
+    if (this.plans.size > 256) this.plans.delete(this.plans.keys().next().value as number);
+    return pl;
+  }
+
+  /** The oncoming car triggered in chunk k (or null). Pure function of the seed, like everything else. */
+  private carFor(k: number): Feature | null {
+    if (k < 0) return null;
+    const s0 = k * CHUNK_LEN;
+    const rng = mulberry32(this.seed * 7177 + k * 1543 + 99);
+    rng(); rng(); rng();
+    const carRoll = rng(), carLane = rng(), carSpeed = rng();
+    const phase = (this.seed >>> 3) % 5;
+    const cs = s0 + 8 * STEP;
+    if (k % 5 !== phase || cs < CAR_START || carRoll >= Math.min(0.75, 0.4 + s0 / 8000)) return null;
+    if (this.goal !== null && cs + CAR_AHEAD >= this.goal - 60) return null;
+    const lane = carLane < 0.7 ? 1.5 : carLane < 0.9 ? 0.6 : -0.2;
+    return { type: 'car', s: cs, len: 9 + carSpeed * 5, d0: lane, d1: lane };
+  }
+
+  /** Is s within reach of where an oncoming car will pass a rider at normal speed? */
+  private nearCarMeeting(s: number): boolean {
+    const k0 = Math.floor(s / CHUNK_LEN);
+    for (let k = k0 - 6; k <= k0; k++) {
+      const c = this.carFor(k);
+      if (c && Math.abs(c.s + CAR_MEET - s) < 50) return true;
+    }
+    return false;
+  }
+
+  /** Hazards for one chunk: logs, rocks, ramps, pits, trees, cars, plus the per-row height they add to the road. */
   chunkInfo(idx: number): ChunkInfo {
     let info = this.infos.get(idx);
     if (info) return info;
@@ -104,38 +222,34 @@ export class Course {
     const rowH = new Float32Array(ROWS + 1);
     const rowKind = new Uint8Array(ROWS + 1);
     const features: Feature[] = [];
-    const rng = mulberry32(this.seed * 31337 + idx * 7919 + 17);
-    const density = Math.min(0.9, 0.4 + s0 / 5000);
-    // two slots per chunk; every feature ends well before the chunk boundary
-    for (const slotRow of [2, 15]) {
-      const roll = rng(), pick = rng(), a = rng(), b = rng();
-      if (s0 + slotRow * STEP < SAFE_START || roll > density) continue;
-      if (this.goal !== null && s0 + slotRow * STEP + 20 > this.goal - 25) continue;
-      const sc = s0 + slotRow * STEP;
-      const addRamp = (ra: number) => {
-        for (let i = 0; i <= 4; i++) { rowH[ra + i] = RAMP_H * i / 4; rowKind[ra + i] = Kind.Ramp; }
-        features.push({ type: 'ramp', s: s0 + ra * STEP, len: 4 * STEP, d0: -FEATURE_FULL, d1: FEATURE_FULL });
-      };
-      const addPit = (pa: number) => {
-        for (let i = 0; i < 2; i++) { rowH[pa + i] = -PIT_DEPTH; rowKind[pa + i] = Kind.Pit; }
-        features.push({ type: 'pit', s: s0 + pa * STEP, len: 2 * STEP, d0: -FEATURE_FULL, d1: FEATURE_FULL });
-      };
-      if (pick < 0.28) {            // log lying across part (or all) of the road
-        const full = a < 0.3;
-        const w = full ? 2 * FEATURE_FULL : 2.8 + b * 2.4;
-        const c = full ? 0 : (a - 0.65) * 2 * (ROAD_HALF - w / 2 + 2.5);
-        features.push({ type: 'log', s: sc + 2, len: 0.55, d0: c - w / 2, d1: c + w / 2 });
-      } else if (pick < 0.5) {      // boulder in the lane
-        features.push({ type: 'rock', s: sc + 2, len: 0.7 + b * 0.5, d0: (a - 0.5) * 2 * (ROAD_HALF - 0.4), d1: 0 });
-      } else if (pick < 0.65) {     // ramp on its own: fun, optional air time
-        addRamp(slotRow);
-      } else if (pick < 0.8) {      // pit you must jump
-        addPit(slotRow + 1);
-      } else {                      // ramp that launches you over a pit
-        addRamp(slotRow);
-        addPit(slotRow + 7);
-      }
+    const pl = this.plan(idx);
+    const addRamp = (ra: number) => {
+      for (let i = 0; i <= 4; i++) { rowH[ra + i] = RAMP_H * i / 4; rowKind[ra + i] = Kind.Ramp; }
+      features.push({ type: 'ramp', s: s0 + ra * STEP, len: 4 * STEP, d0: -FEATURE_FULL, d1: FEATURE_FULL });
+    };
+    const addPit = (pa: number) => {
+      for (let i = 0; i < 2; i++) { rowH[pa + i] = -PIT_DEPTH; rowKind[pa + i] = Kind.Pit; }
+      features.push({ type: 'pit', s: s0 + pa * STEP, len: 2 * STEP, d0: -FEATURE_FULL, d1: FEATURE_FULL });
+    };
+    const addLog = (row: number, full: boolean, a: number, b: number) => {
+      // partial logs always leave at least 1.2 m of road open (rider is 0.7 m wide)
+      const w = full ? 2 * FEATURE_FULL : 2.8 + b * 0.8;
+      const c = full ? 0 : (a - 0.5) * 2 * (ROAD_HALF - w / 2 + 1.2);
+      features.push({ type: 'log', s: s0 + row * STEP + 2, len: 0.55, d0: c - w / 2, d1: c + w / 2 });
+    };
+    const addRock = (row: number, a: number, b: number) =>
+      features.push({ type: 'rock', s: s0 + row * STEP + 2, len: 0.7 + b * 0.5, d0: (a - 0.5) * 2 * (ROAD_HALF - 0.4), d1: 0 });
+    switch (pl.pat) {
+      case 'log': addLog(pl.r0, false, pl.a, pl.b); break;
+      case 'logfull': addLog(pl.r0, true, pl.a, pl.b); break;
+      case 'rock': addRock(pl.r0, pl.a, pl.b); break;
+      case 'ramp': addRamp(pl.r0); break;
+      case 'pit': addPit(pl.r0 + 1); break;
+      case 'combo': addRamp(pl.r0); addPit(pl.r0 + 7); break;
+      default:
     }
+    if (pl.light2 === 'rock') addRock(pl.l2row, pl.l2a, pl.l2b);
+    else if (pl.light2 === 'log') addLog(pl.l2row, false, pl.l2a, pl.l2b);
     this.extraHazards(idx, s0, features);
     info = { features, rowH, rowKind };
     this.infos.set(idx, info);
@@ -144,36 +258,28 @@ export class Course {
   }
 
   /**
-   * Falling trees and oncoming cars come from their own random stream, so adding them did not move the
-   * older hazards. A tree only goes where nothing else is within 8 m; cars can only start in every
-   * fifth chunk, so they are at least ~240 m apart.
+   * Falling trees (rows 8..14, only where the spacing rules allow) and oncoming cars. A tree is a dodge
+   * or a jump, so it follows the same gaps as other hazards; cars use their own schedule.
    */
   private extraHazards(idx: number, s0: number, features: Feature[]): void {
     const rng = mulberry32(this.seed * 7177 + idx * 1543 + 99);
-    const treeRoll = rng(), treeSide = rng(), treeRow = rng(), carRoll = rng(), carLane = rng(), carSpeed = rng();
-    const goalOk = (s: number, margin: number) => this.goal === null || s < this.goal - margin;
-    // tree: first spot in the middle of the chunk with 6 m of clear road on both sides
+    const treeRoll = rng(), treeSide = rng(), treeRow = rng();
     const treeP = Math.min(0.4, 0.2 + s0 / 12000);
     if (treeRoll < treeP) {
-      const clear = (ts: number) => features.every((f) => f.s + (f.type === 'ramp' || f.type === 'pit' ? f.len : 0) < ts - 6.5 || f.s > ts + 6.5);
-      const start = Math.floor(treeRow * 3);
+      const start = Math.floor(treeRow * 7);
       for (let k = 0; k < 7; k++) {
-        const ts = s0 + (10 + ((start + k) % 7)) * STEP + 1;
-        if (ts < TREE_START || !goalOk(ts, 40) || !clear(ts)) continue;
+        const ts = s0 + (8 + ((start + k) % 7)) * STEP + 1;
+        if (ts < TREE_START || (this.goal !== null && ts >= this.goal - 40) || this.nearCarMeeting(ts)) continue;
+        if (idx > 0 && LONG_HEAVY.has(this.plan(idx - 1).pat)) break; // that ramp's landing zone
+        if (!features.every((f) => f.type === 'car' || spacingOk(spacingOf(f), { type: 'tree', s: ts, len: 6.6, full: false }))) continue;
         const side = treeSide < 0.5 ? -1 : 1, len = 6.6;
         const base = side * (ROAD_HALF + 1.6);
         features.push({ type: 'tree', s: ts, len, d0: base, d1: base - side * len });
         break;
       }
     }
-    // car
-    const phase = (this.seed >>> 3) % 5;
-    const cs = s0 + 8 * STEP;
-    if (idx % 5 === phase && cs >= CAR_START && carRoll < Math.min(0.75, 0.4 + s0 / 8000) && goalOk(cs + CAR_AHEAD, 60)) {
-      // most cars keep to their own lane (rider's right); some wander over the centre line
-      const lane = carLane < 0.7 ? 1.5 : carLane < 0.9 ? 0.6 : -0.2;
-      features.push({ type: 'car', s: cs, len: 9 + carSpeed * 5, d0: lane, d1: lane });
-    }
+    const car = this.carFor(idx);
+    if (car) features.push(car);
   }
 
   /** Extra height from ramps/pits at distance s (interpolated between rows, exactly like the mesh). */
