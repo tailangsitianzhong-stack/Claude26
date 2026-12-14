@@ -26,7 +26,10 @@ function label(name: string): THREE.Sprite {
   return s;
 }
 
-interface Ghost { model: RiderModel; name: string; tag: THREE.Sprite }
+interface Ghost { model: RiderModel; name: string; tag: THREE.Sprite; st: RiderState | null }
+
+/** What the audio needs to know about a nearby rider (position in world/render space). */
+export interface Audible { id: string; pos: THREE.Vector3; v: number; pedalling: boolean; grounded: boolean; alive: boolean; dist: number }
 
 /** Renders every remote rider from interpolated road-coordinate snapshots. */
 export class Ghosts {
@@ -54,11 +57,12 @@ export class Ghosts {
         const model = new RiderModel(hueOf(peer.id));
         const tag = label(peer.name);
         model.group.add(tag);
-        r = { model, name: peer.name, tag };
+        r = { model, name: peer.name, tag, st: null };
         this.riders.set(peer.id, r);
         this.group.add(model.group);
       }
       r.model.group.visible = !!st;
+      r.st = st;
       if (!st) continue;
       place(r.model.group, st, course, origin);
       const dist = r.model.group.position.distanceTo(cam);
@@ -70,6 +74,18 @@ export class Ghosts {
   }
 
   get count(): number { return this.riders.size; }
+
+  /** Up to n riders within maxDist of the camera, nearest first. */
+  audible(cam: THREE.Vector3, n = 3, maxDist = 40): Audible[] {
+    const out: Audible[] = [];
+    for (const [id, r] of this.riders) {
+      if (!r.st || !r.model.group.visible) continue;
+      const dist = r.model.group.position.distanceTo(cam);
+      if (dist > maxDist) continue;
+      out.push({ id, pos: r.model.group.position, v: r.st[5], pedalling: r.model.pedalling, grounded: (r.st[6] & FLAG_AIR) === 0, alive: (r.st[6] & FLAG_ALIVE) !== 0, dist });
+    }
+    return out.sort((a, b) => a.dist - b.dist).slice(0, n);
+  }
 
   clear(): void {
     for (const r of this.riders.values()) this.drop(r);

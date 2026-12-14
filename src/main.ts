@@ -3,7 +3,8 @@ import { Course } from './course';
 import { World } from './world';
 import { Player, tuning, CrashReason } from './player';
 import { Input } from './input';
-import { Sfx } from './audio';
+import { Sfx, STYLES, STYLE_IDS } from './audio/index';
+import { cadence } from './riderpose';
 import { LobbyClient, Net, sampleSnaps } from './net';
 import { Ghosts, hueOf } from './ghosts';
 import { RiderModel } from './rider';
@@ -118,6 +119,11 @@ function setPhase(p: Phase): void {
   if (p === 'room') { show('wait'); paintRoom(); }
   if (p === 'dead') show('over');
   if (p === 'results') { show('results'); paintResults(); }
+  // music follows the screen
+  if (p === 'title' || p === 'lobby' || p === 'room' || p === 'results') sfx.setScene('menu');
+  if (p === 'play' && mode === 'solo') sfx.setScene('race');
+  if (p === 'count') sfx.countdown(Math.max(0.5, (raceStart - performance.now()) / 1000));
+  if (p === 'finished') sfx.goal();
 }
 
 function leaveOnline(): void {
@@ -238,6 +244,24 @@ tap('btnAgain', () => {
 const sfx = new Sfx();
 const muteEl = $('mute');
 const paintMute = () => { muteEl.textContent = sfx.muted ? '🔇' : '🔊'; };
+const styleBtn = $('btnStyle'), volMusic = $('volMusic') as HTMLInputElement, volSfx = $('volSfx') as HTMLInputElement;
+const paintSound = () => {
+  styleBtn.textContent = `BGM: ${STYLES[sfx.settings.style].label} ▸`;
+  volMusic.value = String(Math.round(sfx.settings.music * 100));
+  volSfx.value = String(Math.round(sfx.settings.sfx * 100));
+};
+paintSound();
+tap('btnStyle', () => {
+  sfx.start();
+  const i = STYLE_IDS.indexOf(sfx.settings.style);
+  sfx.setStyle(STYLE_IDS[(i + 1) % STYLE_IDS.length]);
+  if (sfx.muted) { sfx.setMuted(false); paintMute(); }
+  paintSound();
+});
+for (const el of [volMusic, volSfx]) {
+  el.addEventListener('pointerdown', () => sfx.start());
+  el.addEventListener('input', () => sfx.setVolumes(Number(volMusic.value) / 100, Number(volSfx.value) / 100));
+}
 paintMute();
 muteEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); sfx.start(); sfx.setMuted(!sfx.muted); paintMute(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) sfx.suspend(); else if (phase !== 'title') sfx.resume(); });
@@ -283,7 +307,7 @@ const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vigne
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
 function showMsg(t: string, ms = 700) { msg.textContent = t; msg.style.opacity = '1'; msgUntil = performance.now() + ms; }
-let wasGrounded = true, lastWarn = 0, lastCount = -1;
+let wasGrounded = true, lastCount = -1;
 // adaptive resolution: drop the pixel ratio when the device cannot hold ~50 fps, creep back up when it can
 let pr = Math.min(window.devicePixelRatio, 2), qAcc = 0, qN = 0, goodSecs = 0;
 const barDots = new Map<string, HTMLElement>();
@@ -335,20 +359,21 @@ function frame(now: number) {
   // countdown -> GO
   if (phase === 'count') {
     const left = Math.ceil((raceStart - now) / 1000);
-    if (left !== lastCount) { lastCount = left; $('count').textContent = left > 0 ? String(left) : 'GO!'; if (left > 0) sfx.warn(); else sfx.nice(); }
+    if (left !== lastCount) { lastCount = left; $('count').textContent = left > 0 ? String(left) : 'GO!'; sfx.beep(Math.max(0, left)); }
     if (now >= raceStart) { setPhase('play'); showMsg('GO!', 600); }
   }
 
   if (riding) {
     const jump = input.consumeJump();
-    const wasAlive = player.alive, vyBefore = player.vy;
+    const wasAlive = player.alive, vyBefore = player.vy, vBefore = player.v;
     const steer = phase === 'finished' ? 0 : input.steer;
     player.step(dt, steer, phase === 'finished' ? false : jump);
     if (phase === 'finished') player.v = Math.max(0, player.v - 8 * dt); // coast to a stop past the line
-    if (jump && wasGrounded && !player.grounded && player.alive) sfx.jump();
+    if (jump && wasGrounded && !player.grounded && player.alive) sfx.jump(player.v);
     if (wasAlive && !player.alive) {
       if (navigator.vibrate) navigator.vibrate(120);
-      player.crash === 'pit' ? sfx.fall() : sfx.crash();
+      const respawns = mode === 'race';
+      player.crash === 'pit' ? sfx.fall(respawns) : sfx.crash(vBefore, respawns);
       if (mode === 'race') showMsg(player.crash ? REASON[player.crash] : '転倒!', 1200);
     }
     if (!wasGrounded && player.grounded && player.alive) {
@@ -356,7 +381,6 @@ function frame(now: number) {
       if (navigator.vibrate && player.airTime > 0.3) navigator.vibrate(15);
       if (player.airTime > 0.6) { showMsg('NICE JUMP!'); sfx.nice(); }
     }
-    if (player.alive && player.strain > 0.8 && now - lastWarn > 220) { sfx.warn(); lastWarn = now; }
     wasGrounded = player.grounded;
 
     if (mode === 'race') {
@@ -366,7 +390,6 @@ function frame(now: number) {
         net?.send({ t: 'fin', time: Math.round(myTime) });
         setPhase('finished');
         showMsg(`GOAL! ${fmt(myTime)}`, 2500);
-        sfx.nice();
         setTimeout(() => { if (phase === 'finished') { show('results'); paintResults(); } }, 2500);
       }
     } else if (phase === 'play' && !player.alive && player.crashTime > 1.3) {
@@ -388,10 +411,17 @@ function frame(now: number) {
     const h = player.y - course.groundY(player.s, player.d);
     if (riding || phase === 'count') net.sendState(now, [player.s, player.d, h, yaw, player.lean, player.v, (player.alive ? FLAG_ALIVE : 0) | (player.grounded ? 0 : FLAG_AIR)]);
     ghosts.update(net.peers, course, world.origin, now, camera.position);
+    sfx.ghosts(ghosts.audible(camera.position).map((a) => {
+      const l = a.pos.clone().applyMatrix4(camera.matrixWorldInverse);
+      return { id: a.id, x: l.x, y: l.y, z: l.z, v: a.v, pedalling: a.pedalling, grounded: a.grounded, alive: a.alive };
+    }));
     $('net').textContent = net.status === 'online' ? `ONLINE · ${net.peers.size + 1}人` : '接続中…';
     if (mode === 'race' && (phase === 'play' || phase === 'finished' || phase === 'count')) updateRaceHud(now);
   }
-  sfx.update(riding ? player.v : 0, player.grounded, player.alive);
+  sfx.update(dt, {
+    v: riding ? player.v : 0, grounded: player.grounded, alive: riding && player.alive,
+    pedalling: riding && selfModel.pedalling, cadence: cadence(player.v), d: player.d, s: player.s, strain: player.strain,
+  }, riding && !player.grounded && player.airTime > 0.25);
   if (phase === 'play') {
     qAcc += dt; qN++;
     if (qAcc > 2) {
