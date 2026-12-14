@@ -44,8 +44,7 @@ describe('hazard layout', () => {
 describe('crash physics', () => {
   it('falls when holding a hard turn at speed', () => {
     const p = new Player(new Course(1), 10, 0);
-    p.v = 19 * 1.25;
-    for (let t = 0; t < 4 && p.alive; t += DT) p.step(DT, 1, false);
+    for (let t = 0; t < 4 && p.alive; t += DT) { p.v = Math.max(p.v, 38); p.step(DT, 1, false); }
     expect(p.alive).toBe(false);
     expect(p.crash).toBe('turn');
   });
