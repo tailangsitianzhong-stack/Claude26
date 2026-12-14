@@ -3,6 +3,7 @@ import { Course } from './course';
 import { World } from './world';
 import { Player, tuning } from './player';
 import { Input } from './input';
+import { FOG_COLOR, makeMountains, makeSky } from './backdrop';
 
 const params = new URLSearchParams(location.search);
 const debug = params.has('debug');
@@ -15,19 +16,18 @@ if (params.has('eruda')) {
   document.head.appendChild(s);
 }
 
-const SKY = 0x9fd0ff;
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(SKY);
-scene.fog = new THREE.Fog(SKY, 60, 230);
+scene.background = makeSky();
+scene.fog = new THREE.Fog(FOG_COLOR, 60, 230);
 scene.add(new THREE.HemisphereLight(0xdcefff, 0x66724f, 1.5));
 const sun = new THREE.DirectionalLight(0xfff0d0, 1.6);
 sun.position.set(-0.6, 1, 0.4);
 scene.add(sun);
 
-const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 300);
+const camera = new THREE.PerspectiveCamera(78, 1, 0.1, 340);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
@@ -50,7 +50,10 @@ camera.add(bars);
 const course = new Course(seed);
 const world = new World(course);
 scene.add(world.group);
+const mountains = makeMountains(seed);
+scene.add(mountains);
 const player = new Player(course);
+player.s = Math.max(0, Number(params.get('start') ?? 0) || 0); // debug: begin far down the course
 const input = new Input(document.body, document.getElementById('zl')!, document.getElementById('zr')!);
 
 let running = false;
@@ -86,7 +89,7 @@ const speedEl = document.getElementById('speed')!;
 const distEl = document.getElementById('dist')!;
 const fpsEl = document.getElementById('fps')!;
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
-let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0;
+let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1;
 
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -97,9 +100,12 @@ function frame(now: number) {
   player.pose(pose);
   bob += player.v * dt * 1.6;
   const shake = Math.min(1, player.v / 25);
-  camera.position.set(pose.x, pose.y + 1.45 + Math.sin(bob) * 0.015 * shake, pose.z);
+  const o = world.origin; // floating origin: render relative to the current chunk
+  camera.position.set(pose.x - o.x, pose.y - o.y + 1.45 + Math.sin(bob) * 0.015 * shake, pose.z - o.z);
+  mountains.position.set(camera.position.x, camera.position.y - 15, camera.position.z);
+  pitch += (-(course.slope(player.s) * 0.85) - 0.03 - pitch) * Math.min(1, dt * 3);
   camera.rotation.y = -pose.heading;
-  camera.rotation.x = -0.06;
+  camera.rotation.x = pitch;
   camera.rotation.z = -player.steerSmooth * 0.1 * shake;
   bars.rotation.y = -player.steerSmooth * 0.25;
   camera.fov = (window.innerWidth / window.innerHeight < 1 ? 78 : 62) + shake * 6;
@@ -110,7 +116,7 @@ function frame(now: number) {
   distEl.textContent = String(Math.round(player.s));
   if (debug) {
     fpsAcc += dt; fpsN++;
-    if (fpsAcc > 0.5) { fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps  s=${player.s | 0}`; fpsAcc = 0; fpsN = 0; }
+    if (fpsAcc > 0.5) { fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps  s=${player.s | 0}  chunks=${world.chunkCount}`; fpsAcc = 0; fpsN = 0; }
   }
   requestAnimationFrame(frame);
 }

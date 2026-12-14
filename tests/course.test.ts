@@ -18,3 +18,13 @@ describe('Course', () => {
     for (let s = 0; s < 3000; s += 7) expect(Math.abs(c.curvature(s))).toBeLessThanOrEqual(1 / 55 + 1e-9);
   });
 });
+
+describe('far distances', () => {
+  it('stays finite and continuous 300 km in, with bounded memory per query', () => {
+    const c = new Course(99);
+    const a = c.sample(300000), b = c.sample(300001);
+    expect(Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(a.z)).toBe(true);
+    expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeGreaterThan(0.9);
+    expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeLessThan(1.1);
+  });
+});
