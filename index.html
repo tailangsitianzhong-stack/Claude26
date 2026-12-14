@@ -39,6 +39,14 @@
       background: radial-gradient(ellipse at center, rgba(255,40,20,0) 45%, rgba(255,40,20,.75) 100%); }
     #speedfx { position: fixed; inset: 0; pointer-events: none; opacity: 0;
       background: radial-gradient(ellipse 75% 60% at 50% 45%, rgba(235,245,255,0) 55%, rgba(235,245,255,.16) 80%, rgba(225,238,255,.34) 100%); }
+    #swipehint { position: fixed; left: 0; right: 0; top: 40%; display: flex; flex-direction: column; align-items: center; gap: 4px;
+      color: #fff; font-weight: 900; font-size: 22px; text-shadow: 0 2px 8px rgba(0,0,0,.7); pointer-events: none; opacity: 0; transition: opacity .25s; }
+    #swipehint.on { opacity: 1; }
+    #swipehint .arrow { font-size: 54px; line-height: 1; animation: swipeup 1.1s ease-in infinite; }
+    @keyframes swipeup { 0% { transform: translateY(34px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(-34px); opacity: 0; } }
+    .howto { display: flex; gap: 14px; margin: 4px 0; }
+    .howto div { background: rgba(255,255,255,.14); border-radius: 12px; padding: 8px 10px; font-size: 13px; line-height: 1.4; min-width: 92px; }
+    .howto b { display: block; font-size: 26px; }
     #msg { position: fixed; left: 0; right: 0; top: 30%; text-align: center; color: #fff; font-weight: 900; font-size: 30px;
       text-shadow: 0 2px 8px rgba(0,0,0,.6); pointer-events: none; opacity: 0; transition: opacity .15s; }
     #count { position: fixed; left: 0; right: 0; top: 28%; text-align: center; color: #fff; font-weight: 900; font-size: 96px;
@@ -78,12 +86,17 @@
   <div id="vignette"></div>
   <div id="msg"></div>
   <div id="count" class="hidden"></div>
+  <div id="swipehint"><span class="arrow">⬆</span><span>上にスワイプでジャンプ!</span></div>
   <div id="fps"></div>
   <div id="mute" class="ui">🔊</div>
 
   <div id="title" class="panel dim ui">
     <h1>DOWNHILL RIDE</h1>
-    <p>左右を押し続ける = 曲がる(長いほど鋭く)<br />上へスワイプ = ジャンプ<br />速いまま急に曲がると転倒!</p>
+    <div class="howto">
+      <div><b>◀ ▶</b>左右を押し続ける<br />= 曲がる</div>
+      <div><b>⬆</b>上へスワイプ<br />= <u>ジャンプ</u></div>
+    </div>
+    <p>速いまま急に曲がると転倒!<br />障害物はジャンプでよけよう</p>
     <input id="nameInput" class="name" maxlength="12" placeholder="なまえ" />
     <button id="btnSolo" class="btn">ひとりで走る</button>
     <button id="btnOnline" class="btn alt">オンライン対戦</button>

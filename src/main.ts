@@ -329,6 +329,19 @@ const speedFx = $('speedfx');
 const speedEl = $('speed'), distEl = $('dist'), fpsEl = $('fps'), vig = $('vignette'), msg = $('msg');
 const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
+// "swipe up to jump" coaching: shown at the start and before the first obstacles, until you have jumped a few times
+const hintEl = $('swipehint');
+let jumpsEver = Number(localStorage.getItem('dh_jumps') || 0), runTime = 0;
+function hintWanted(): boolean {
+  if (jumpsEver >= 3 || !player.alive || (phase !== 'play')) return false;
+  if (runTime < 7) return true;
+  for (const i of [Math.floor(player.s / 48), Math.floor(player.s / 48) + 1]) {
+    for (const f of course.chunkInfo(i).features) {
+      if (f.type !== 'car' && f.s > player.s && f.s - player.s < 40) return true;
+    }
+  }
+  return false;
+}
 function showMsg(t: string, ms = 700) { msg.textContent = t; msg.style.opacity = '1'; msgUntil = performance.now() + ms; }
 let wasGrounded = true, lastCount = -1, lastLandFx = 0;
 // adaptive resolution: drop the pixel ratio when the device cannot hold ~50 fps, creep back up when it can
@@ -392,7 +405,12 @@ function frame(now: number) {
     const steer = phase === 'finished' ? 0 : input.steer;
     player.step(dt, steer, phase === 'finished' ? false : jump);
     if (phase === 'finished') player.v = Math.max(0, player.v - 8 * dt); // coast to a stop past the line
-    if (jump && wasGrounded && !player.grounded && player.alive) sfx.jump(player.v);
+    if (jump && wasGrounded && !player.grounded && player.alive) {
+      sfx.jump(player.v);
+      jumpsEver++; localStorage.setItem('dh_jumps', String(jumpsEver));
+    }
+    runTime = phase === 'play' ? runTime + dt : 0;
+    hintEl.classList.toggle('on', hintWanted());
     // falling trees, oncoming cars
     const hr = hazards.update(dt, { s: player.s, d: player.d, v: player.v, h: player.h, alive: player.alive }, phase === 'play');
     if (hr.hit) player.hit(hr.hit);
@@ -440,6 +458,7 @@ function frame(now: number) {
     }
   }
   void overShownAt;
+  if (!riding) hintEl.classList.remove('on');
   world.update(player.s);
 
   if (net) {
