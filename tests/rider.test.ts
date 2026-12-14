@@ -66,3 +66,18 @@ describe('rider fits the bike', () => {
   });
 });
 function ANK(): number { return BB.y + 0.08; }
+
+describe('first-person arms', () => {
+  it('forearms always reach the grips (no gap at the glove) with room to spare', async () => {
+    const { fpvArm, FPV_UPPER, FPV_FORE } = await import('../src/fpv');
+    for (const side of [-1, 1]) for (let steer = -1; steer <= 1; steer += 0.25) for (const sway of [-1, 0, 1]) {
+      const a = fpvArm(side, steer, sway);
+      expect(a.end.distanceTo(a.target)).toBeLessThan(1e-3);
+      const d = a.root.distanceTo(a.target);
+      expect(d).toBeLessThan((FPV_UPPER + FPV_FORE) * 0.95);
+      expect(d).toBeGreaterThan((FPV_UPPER + FPV_FORE) * 0.6);
+      // elbow bends outward and down
+      expect(a.joint.x * side).toBeGreaterThan(a.target.x * side);
+    }
+  });
+});

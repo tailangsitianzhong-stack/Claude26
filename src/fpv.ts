@@ -3,6 +3,23 @@ import { setLimb } from './rider';
 import { twoBoneIK } from './ik';
 
 const Y = new THREE.Vector3(0, 1, 0);
+
+/** Arm geometry in camera space. The shoulder must stay well within reach of the grips (checked by a test). */
+export const FPV_UPPER = 0.62, FPV_FORE = 0.6;
+const BAR_POS = new THREE.Vector3(0, -0.47, -0.78);
+const _t = new THREE.Vector3();
+
+/** Shoulder, elbow, wrist (reached) and wrist target for one arm. side: -1 left, 1 right. */
+export function fpvArm(side: number, steer: number, sway: number, out = {
+  root: new THREE.Vector3(), joint: new THREE.Vector3(), end: new THREE.Vector3(), target: new THREE.Vector3(),
+}) {
+  const yaw = -steer * 0.25;
+  // wrist = back of the glove, on the grip
+  out.target.set(side * 0.17, 0.012, 0.07).applyAxisAngle(Y, yaw).add(_t.copy(BAR_POS).setY(BAR_POS.y + sway * 0.006));
+  out.root.set(side * 0.3, -0.8, 0.28); // shoulder: below and just behind the camera
+  twoBoneIK(out.root, out.target, FPV_UPPER, FPV_FORE, _t.set(side * 0.8, -0.5, 0.2), out.joint, out.end);
+  return out;
+}
 const dark = new THREE.MeshLambertMaterial({ color: 0x23262b, flatShading: true });
 const grey = new THREE.MeshLambertMaterial({ color: 0x8c929a, flatShading: true });
 const skin = new THREE.MeshLambertMaterial({ color: 0xf0c4a0, flatShading: true });
@@ -20,6 +37,7 @@ export class FpvRig {
   private forearms: THREE.Mesh[] = [];
   private uppers: THREE.Mesh[] = [];
   private sleeves: THREE.MeshLambertMaterial;
+  private arm = fpvArm(1, 0, 0);
 
   constructor(hue: number) {
     this.sleeves = new THREE.MeshLambertMaterial({ color: new THREE.Color().setHSL(hue, 0.8, 0.5), flatShading: true });
@@ -45,7 +63,7 @@ export class FpvRig {
       this.uppers.push(ua); this.forearms.push(fa);
       this.group.add(ua, fa);
     }
-    b.position.set(0, -0.47, -0.78);
+    b.position.copy(BAR_POS);
     this.group.add(b);
   }
 
@@ -54,16 +72,12 @@ export class FpvRig {
     this.group.visible = alive;
     const b = this.bars;
     b.rotation.y = -steer * 0.25;
-    b.position.y = -0.47 + sway * 0.006;
-    const root = new THREE.Vector3(), tgt = new THREE.Vector3(), joint = new THREE.Vector3(), end = new THREE.Vector3(), pole = new THREE.Vector3();
+    b.position.y = BAR_POS.y + sway * 0.006;
     for (let i = 0; i < 2; i++) {
-      const side = i === 0 ? -1 : 1;
-      // wrist position in camera space
-      tgt.set(side * 0.17, 0.012, 0.07).applyAxisAngle(Y, b.rotation.y).add(b.position);
-      root.set(side * 0.34, -0.95, 0.55); // shoulder: well below and behind the camera
-      twoBoneIK(root, tgt, 0.8, 0.5, pole.set(side * 0.8, -0.4, 0.4), joint, end);
-      setLimb(this.uppers[i], root, joint);
-      setLimb(this.forearms[i], joint, end);
+      const a = fpvArm(i === 0 ? -1 : 1, steer, sway, this.arm);
+      setLimb(this.uppers[i], a.root, a.joint);
+      // end on the wrist target itself: the forearm always meets the glove
+      setLimb(this.forearms[i], a.joint, a.target);
     }
   }
 }
