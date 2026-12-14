@@ -3,6 +3,7 @@ import { Course } from './course';
 import { World } from './world';
 import { Player, tuning, CrashReason } from './player';
 import { Input } from './input';
+import { Sfx } from './audio';
 import { FOG_COLOR, makeMountains, makeSky } from './backdrop';
 
 const params = new URLSearchParams(location.search);
@@ -71,9 +72,18 @@ function newRun(): void {
   $('over').style.display = 'none';
 }
 
+const sfx = new Sfx();
+const muteEl = $('mute');
+const paintMute = () => { muteEl.textContent = sfx.muted ? '🔇' : '🔊'; };
+paintMute();
+// stop the touch from also steering / starting a run
+muteEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); sfx.start(); sfx.setMuted(!sfx.muted); paintMute(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) sfx.suspend(); else if (state !== 'ready') sfx.resume(); });
 const input = new Input(document.body, $('zl'), $('zr'));
 input.onPress = () => {
-  if (state === 'ready') { state = 'running'; $('start').style.display = 'none'; }
+  sfx.start();
+  if (state === 'ready') {
+    (navigator as unknown as { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); state = 'running'; $('start').style.display = 'none'; }
   else if (state === 'dead' && performance.now() - overShownAt > 700) { newRun(); state = 'running'; }
 };
 
@@ -117,7 +127,9 @@ const pose = { x: 0, y: 0, z: 0, psi: 0, heading: 0 };
 let last = performance.now(), fpsAcc = 0, fpsN = 0, bob = 0, pitch = -0.1, roll = 0, camDrop = 0, msgUntil = 0;
 
 function showMsg(t: string, ms = 700) { msg.textContent = t; msg.style.opacity = '1'; msgUntil = performance.now() + ms; }
-let wasGrounded = true;
+let wasGrounded = true, lastWarn = 0;
+// adaptive resolution: drop the pixel ratio when the device cannot hold ~50 fps, creep back up when it can
+let pr = Math.min(window.devicePixelRatio, 2), qAcc = 0, qN = 0, goodSecs = 0;
 
 newRun();
 
@@ -127,9 +139,20 @@ function frame(now: number) {
 
   if (state !== 'ready') {
     const jump = input.consumeJump();
+    const wasAlive = player.alive, vyBefore = player.vy;
     player.step(dt, input.steer, jump);
-    if (state === 'running' && !player.alive) { state = 'dead'; if (navigator.vibrate) navigator.vibrate(120); }
-    if (!wasGrounded && player.grounded && player.alive && player.airTime > 0.6) showMsg('NICE JUMP!');
+    if (jump && wasGrounded && !player.grounded && player.alive) sfx.jump();
+    if (state === 'running' && !player.alive) {
+      state = 'dead';
+      if (navigator.vibrate) navigator.vibrate(120);
+      if (wasAlive) player.crash === 'pit' ? sfx.fall() : sfx.crash();
+    }
+    if (!wasGrounded && player.grounded && player.alive) {
+      sfx.land(Math.min(1, Math.abs(vyBefore) / 8));
+      if (navigator.vibrate && player.airTime > 0.3) navigator.vibrate(15);
+      if (player.airTime > 0.6) { showMsg('NICE JUMP!'); sfx.nice(); }
+    }
+    if (player.alive && player.strain > 0.8 && now - lastWarn > 220) { sfx.warn(); lastWarn = now; }
     wasGrounded = player.grounded;
   }
   if (state === 'dead' && !$('over').style.display.includes('flex') && player.crashTime > 1.3) {
@@ -142,6 +165,17 @@ function frame(now: number) {
     overShownAt = now;
   }
   world.update(player.s);
+  sfx.update(player.v, player.grounded, player.alive);
+  if (state === 'running') {
+    qAcc += dt; qN++;
+    if (qAcc > 2) {
+      const fps = qN / qAcc;
+      const cap = Math.min(window.devicePixelRatio, 2);
+      if (fps < 45 && pr > 1) { pr = Math.max(1, pr - 0.25); renderer.setPixelRatio(pr); goodSecs = 0; }
+      else if (fps > 58 && pr < cap && ++goodSecs >= 3) { pr = Math.min(cap, pr + 0.25); renderer.setPixelRatio(pr); goodSecs = 0; }
+      qAcc = 0; qN = 0;
+    }
+  }
 
   // ---- camera ----
   player.pose(pose);
@@ -177,7 +211,7 @@ function frame(now: number) {
   if (debug) {
     fpsAcc += dt; fpsN++;
     if (fpsAcc > 0.5) {
-      fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps s=${player.s | 0} d=${player.d.toFixed(1)} strain=${player.strain.toFixed(2)} ${player.crash ?? ''}`;
+      fpsEl.textContent = `${Math.round(fpsN / fpsAcc)} fps pr=${pr} s=${player.s | 0} d=${player.d.toFixed(1)} strain=${player.strain.toFixed(2)} ${player.crash ?? ''}`;
       fpsAcc = 0; fpsN = 0;
     }
   }

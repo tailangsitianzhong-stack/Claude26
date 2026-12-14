@@ -9,5 +9,5 @@
 - 公開: GitHub Pages(main へのマージで自動デプロイ)。設定 → Pages → Source を **GitHub Actions** にする
 
 ## ロードマップ
-M0 環境 ✅ / M1 走行プロトタイプ ✅ / M2 無限コース強化 ✅ / M3 転倒・ジャンプ・障害物 ✅ / M4 音・軽量化 /
+M0 環境 ✅ / M1 走行プロトタイプ ✅ / M2 無限コース強化 ✅ / M3 転倒・ジャンプ・障害物 ✅ / M4 音・軽量化 ✅ /
 M5 中継サーバ(Cloudflare Workers + Durable Objects) / M6 ランダムマッチ・ゴール付きレース / M7 仕上げ
