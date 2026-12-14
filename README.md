@@ -4,7 +4,7 @@
 
 - 操作: 画面の左/右を**押し続ける**と、その方向へ曲がる(長いほど鋭く曲がる)/ **上へスワイプ**でジャンプ(PC は ←→ と Space)
 - 速いまま鋭く曲がると転倒(画面の縁が赤くなったら警告)。丸太・岩・穴・ジャンプ台あり
-- URL パラメータ: `?debug`(FPS・調整パネル)、`?seed=123`(コース固定)、`?eruda`(スマホ用コンソール)、`?start=30000`(遠い地点から開始)
+- URL パラメータ: `?cam=3`(自分を後ろから見る)/ `?cam=3&side=1`(横から)、`?debug`(FPS・調整パネル)、`?seed=123`(コース固定)、`?eruda`(スマホ用コンソール)、`?start=30000`(遠い地点から開始)
 - 開発: `npm install --include=dev` → `npm run dev` / `npm test` / `npm run build`
 - 公開: GitHub Pages(main へのマージで自動デプロイ)。設定 → Pages → Source を **GitHub Actions** にする
 
