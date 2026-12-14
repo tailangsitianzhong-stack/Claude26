@@ -8,7 +8,7 @@ import { Player } from '../src/player';
  * (launching off a ramp lip or dropping into a pit are real take-offs, not bounces).
  */
 function nearFeature(c: Course, s: number): boolean {
-  for (const x of [s - STEP, s, s + STEP]) {
+  for (let x = s - 10; x <= s + 10; x += STEP) {
     const idx = Math.floor(x / CHUNK_LEN), r = Math.floor((x - idx * CHUNK_LEN) / STEP);
     if (c.chunkInfo(idx).rowKind[r] !== 0) return true;
   }

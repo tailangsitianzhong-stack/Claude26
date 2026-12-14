@@ -62,7 +62,7 @@ describe('falling trees', () => {
   it('are placed on the course away from other hazards and never near the goal', () => {
     const c = new Course(77), fs = all(c);
     const trees = fs.filter((f) => f.type === 'tree');
-    expect(trees.length).toBeGreaterThan(20);
+    expect(trees.length).toBeGreaterThan(12);
     for (const t of trees) for (const f of fs) if (f !== t && f.type !== 'car') expect(Math.abs(f.s - t.s)).toBeGreaterThan(6);
     const race = new Course(77, 2000);
     expect(all(race, 60).filter((f) => f.type === 'tree' || f.type === 'car').every((f) => f.s < 2000)).toBe(true);

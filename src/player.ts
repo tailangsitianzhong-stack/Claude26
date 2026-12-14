@@ -9,7 +9,7 @@ export const tuning = {
   leanBuild: 1.7,     // lean/s while holding a side
   leanDecay: 2.6,     // lean/s while released
   assist: 0.6,        // 0..1 how much of the road's own bend the rider follows automatically
-  gripLimit: 12 * PACE * PACE * 1.5, // m/s^2 lateral acceleration before the rider falls (speed x turn rate); +50% forgiving
+  gripLimit: 12 * PACE * PACE * 2.25, // m/s^2 lateral acceleration before the rider falls (speed x turn rate); 2.25x the original
   gravity: 16,
   jumpSpeed: 6,
 };
@@ -20,6 +20,8 @@ const EDGE_CRASH = 9.0;  // ditch
 const RIDER_R = 0.35;
 /** Extra downward speed (m/s) the ground may drop away at before the rider leaves it (tyre/suspension give). */
 const TAKEOFF_SLACK = 1.2;
+/** Steepest slope (rise / run) the rider rolls up. Ramps are 0.3; walls are much steeper. */
+const MAX_CLIMB = 0.8;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
@@ -58,7 +60,7 @@ export class Player {
   /** Vertical speed of the ground under a rider moving at the current speed (downhill is negative). */
   private groundVy(s: number, d: number): number {
     const ds = 0.5;
-    return (this.course.groundY(s + ds, d) - this.course.groundY(s, d)) / ds * Math.max(0, this.v);
+    return Math.min(10, (this.course.groundY(s + ds, d) - this.course.groundY(s, d)) / ds * Math.max(0, this.v));
   }
 
   /** Race mode: put the rider back on the road, a little before the crash and clear of hazards. */
@@ -145,6 +147,9 @@ export class Player {
         // fast: if the ground drops away faster than that (ramp lip, crest), we take off. Compared as
         // velocities so the result does not depend on the frame time.
         const need = (gy - this.y) / dt;
+        // ground rising much steeper than any ramp (a pit's far wall, a step): hit it instead of riding up it
+        if (this.v > 1 && (gy - this.y) / (this.v * dt) > MAX_CLIMB) this.die(course.featureHeight(this.s, this.d) < -0.2 ? 'pit' : 'wall');
+        if (!this.alive) return;
         if (need < this.vy - T.gravity * dt - TAKEOFF_SLACK) {
           this.grounded = false;
           this.vy -= T.gravity * dt;
