@@ -13,7 +13,8 @@ export const TREE = {
   trunkH: 0.6,    // height of the lying trunk (jumpable, like a log)
   crownH: 1.5,    // height of the lying crown (too high to jump)
   crownFrom: 0.55,// crown covers the tree from this fraction of its length to the tip
-  trunkR: 0.32, crownR: 0.95,
+  trunkR: 0.32, crownR: 0.95,           // drawn size
+  hitTrunk: 0.2, hitCrown: 0.6, hitRider: 0.25, // collision size: tighter than the drawing, so near misses are not deaths
 };
 export const CAR = { halfLen: 2.1, halfW: 0.9, height: 1.45, range: 40 };
 const RIDER_R = 0.35, RIDER_H = 1.8;
@@ -38,13 +39,13 @@ export function treeHits(f: Feature, a: number, s: number, d: number, h: number)
   const ds = Math.abs(s - f.s);
   const L = f.len, sinA = Math.sin(a), cosA = Math.cos(a);
   if (a < 0.08) {                         // standing: only the trunk itself
-    return ds < TREE.trunkR + RIDER_R && Math.abs(x) < TREE.trunkR + RIDER_R && h < 6;
+    return ds < TREE.hitTrunk + TREE.hitRider && Math.abs(x) < TREE.hitTrunk + TREE.hitRider && h < 6;
   }
-  if (x < -RIDER_R || x > L * sinA + TREE.crownR) return false;
+  if (x < -TREE.hitRider || x > L * sinA + TREE.hitCrown * 0.4) return false;
   const u = Math.min(L, Math.max(0, x / sinA));  // point along the tree above the rider
   const crown = u > L * TREE.crownFrom;
-  const r = crown ? TREE.crownR : TREE.trunkR;
-  if (ds > r + RIDER_R) return false;
+  const r = crown ? TREE.hitCrown : TREE.hitTrunk;
+  if (ds > r + TREE.hitRider) return false;
   if (a >= Math.PI / 2 - 1e-3) return h < (crown ? TREE.crownH : TREE.trunkH);
   const y = u * cosA;                     // height of that point while falling
   return y - r < h + RIDER_H && y + r > h;

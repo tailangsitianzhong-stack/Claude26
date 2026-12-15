@@ -46,6 +46,14 @@ describe('falling trees', () => {
       expect(treeHits(f, Math.PI / 2, f.s, side * -1.5, 1.0)).toBe(true); // crown cannot
     }
   });
+  it('the hit area is tight: a rider passing just beside the crown or the trunk tip is not hit', () => {
+    for (const side of [-1, 1] as const) {
+      const f = tree(side);
+      expect(treeHits(f, Math.PI / 2, f.s + 1.0, 0, 0)).toBe(false);    // 1 m beside the crown's centre line
+      expect(treeHits(f, Math.PI / 2, f.s + 0.5, 0, 0)).toBe(true);     // right on it
+      expect(treeHits(f, Math.PI / 2, f.s, side * -(f.len - f.d0 * side) - side * 0.9, 0)).toBe(false); // past the tip
+    }
+  });
   it('a steady rider is never hit while it is still falling (it lands ahead of them)', () => {
     for (const v of [8, 14, 20, 26, 32]) for (const side of [-1, 1] as const) {
       const r = rideAt(v, 0, tree(side));
