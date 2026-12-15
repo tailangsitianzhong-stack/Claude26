@@ -346,6 +346,7 @@ tap('btnAgain', () => {
 
 // ---------- audio / input ----------
 const sfx = new Sfx();
+sfx.prebake(); // load (or, the first time, render) the race music in the background while the title screen is up
 const muteEl = $('mute');
 const paintMute = () => { muteEl.textContent = sfx.muted ? '🔇' : '🔊'; };
 const styleBtn = $('btnStyle'), volMusic = $('volMusic') as HTMLInputElement, volSfx = $('volSfx') as HTMLInputElement;

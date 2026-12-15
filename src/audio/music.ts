@@ -2,8 +2,11 @@ import { Engine } from './engine';
 import * as I from './instruments';
 import { STYLES, Style, Section, Note, chordMidis, bassMidi, degToSemi } from './songs';
 import type { StyleId } from './engine';
+import type { Baked, BakedPlayer } from './bake';
 
 export type MusicMode = 'off' | 'calm' | 'count' | 'race';
+/** The three parts the race song is baked into: groove (kick, bass, harmony, arp, risers), drums on top (snare, claps, hats), and the lead melody. */
+export type Layer = 'base' | 'drive' | 'lead';
 
 /** Low-pass cutoff for a given intensity (0 = muffled, 1 = fully open). */
 export function cutoffFor(intensity: number): number {
@@ -35,6 +38,14 @@ export class Music {
   private lastCut = -1;
   private holdCutUntil = 0;
   onSection?: (name: string) => void;
+  /** Baking (offline): only these layers are played, at full intensity, with a fixed open filter. */
+  layers: Layer[] | null = null;
+  baking = false;
+  /** A pre-rendered race song, when ready: the race plays from it instead of synthesizing live. */
+  private baked: Baked | null = null;
+  private player: BakedPlayer | null = null;
+  private bakedOn = false;
+  private lastPush = -1;
 
   constructor(readonly e: Engine, style: StyleId) {
     this.style = STYLES[style];
@@ -49,6 +60,7 @@ export class Music {
     if (this.style.id === id) return;
     this.style = STYLES[id];
     this.e.setTempo(this.style.bpm);
+    if (this.baked && this.baked.style !== id) { this.stopBaked(t, 0.05); this.baked = null; } // it was made for the old style
     // restart the current mode cleanly in the new style
     if (this.mode !== 'off') this.go(this.mode, t);
   }
@@ -60,6 +72,22 @@ export class Music {
   }
 
   setIntensity(v: number): void { this.intensity = Math.max(0, Math.min(1, v)); }
+
+  /** Hand over a pre-rendered song (null = none): from the next race start on, it is played instead of synthesized. */
+  setBaked(b: Baked | null, player: BakedPlayer | null): void { this.baked = b; this.player = player; }
+  get usesBaked(): boolean { return this.bakedOn; }
+
+  private startBaked(t: number, fromLoop: boolean): void {
+    if (!this.baked || !this.player) return;
+    this.player.start(this.baked, t, fromLoop ? this.baked.loopStart : 0);
+    this.player.setIntensity(this.intensity, t, true);
+    this.bakedOn = true; this.lastPush = this.intensity;
+  }
+  private stopBaked(t: number, fade = 0.1): void {
+    if (!this.bakedOn) return;
+    this.player?.stop(t, fade);
+    this.bakedOn = false;
+  }
 
   setAir(on: boolean, t: number): void {
     if (on === this.air) return;
@@ -80,6 +108,7 @@ export class Music {
   crash(t: number, resume = false): void {
     if (this.mode !== 'race') return;
     this.mode = 'off';
+    this.stopBaked(t + 0.12, resume ? 0.9 : 1.4); // the choked filter swallows it
     this.e.musicFilter.frequency.cancelScheduledValues(t);
     this.e.drumFilter.frequency.cancelScheduledValues(t);
     this.e.setMusicCutoff(160, t, 0.12);
@@ -105,6 +134,7 @@ export class Music {
   /** Goal: short fanfare in the style's lead voice, then the calm loop. */
   fanfare(t: number): void {
     this.mode = 'off';
+    this.stopBaked(t, 0.08);
     const s = this.style, sd = 0.085;
     I.cymbal(this.e, t, 0.9); I.kick(this.e, t, 1);
     for (const [st, deg, len] of s.fanfare) {
@@ -120,7 +150,7 @@ export class Music {
     this.pending = [{ mode: 'calm', at: end + 2.6 }];
   }
 
-  stop(t: number): void { this.mode = 'off'; this.pending = []; this.nextT = t; }
+  stop(t: number): void { this.mode = 'off'; this.pending = []; this.nextT = t; this.stopBaked(t, 0.1); }
 
   /** Schedule everything that starts before tEnd. `now` lets a realtime caller skip time it slept through. */
   scheduleUntil(tEnd: number, now = -Infinity): void {
@@ -130,13 +160,22 @@ export class Music {
       while (this.pending.length && this.pending[0].at <= t + 1e-6) {
         const p = this.pending.shift()!;
         this.mode = p.mode;
+        if (this.mode !== 'race') this.stopBaked(t, 0.1);
         // resume after a crash: come back in at the top of the next section
         if (p.keep) { this.step = 0; this.bar = 0; if (++this.sec >= this.style.order.length) this.sec = this.style.loopFrom; }
         else { this.sec = 0; this.bar = 0; this.step = 0; }
-        if (this.mode === 'race') { I.cymbal(this.e, t, 0.8); this.onSection?.(this.section.name); }
+        if (this.mode === 'race') {
+          this.startBaked(t, !!p.keep);
+          if (this.bakedOn) this.updateCut(t, true);
+          else { I.cymbal(this.e, t, 0.8); this.onSection?.(this.section.name); }
+        }
         this.updateCut(t, true);
       }
-      if (this.mode === 'off') {
+      if (this.mode === 'race' && this.bakedOn && Math.abs(this.intensity - this.lastPush) > 0.01) {
+        this.player?.setIntensity(this.intensity, Math.max(t, now === -Infinity ? t : now));
+        this.lastPush = this.intensity;
+      }
+      if (this.mode === 'off' || (this.mode === 'race' && this.bakedOn)) {
         // idle: jump straight to the pending change (or the end of the window)
         this.nextT = this.pending.length && this.pending[0].at < tEnd ? this.pending[0].at : tEnd;
         continue;
@@ -151,6 +190,7 @@ export class Music {
   }
 
   private updateCut(t: number, force: boolean): void {
+    if (this.baking) return;
     if (t < this.holdCutUntil) return;
     let f: number;
     if (this.mode === 'race') f = this.air ? 1100 : cutoffFor(0.25 + this.intensity * 0.75);
@@ -184,11 +224,14 @@ export class Music {
     const chord = chordMidis(s.key, root, s.id === 'synthpop' && sec.energy < 1);
     const lastBar = bar === sec.chords.length - 1;
     const energy = sec.energy * (race ? 0.55 + 0.45 * I0 : 1);
+    const L = (l: Layer) => !this.layers || this.layers.includes(l);
 
     // ---- section accents ----
-    if (race && st === 0 && bar === 0 && sec.energy >= 0.75 && this.sec !== 0) I.cymbal(e, t, 0.7);
-    if (race && st === 0 && sec.riser === 'section' && bar === 0) I.riser(e, t, sec.chords.length * bd, 0.8);
-    if (race && st === 0 && sec.riser === 'last2' && bar === sec.chords.length - 2) I.riser(e, t, 2 * bd, 0.8);
+    if (L('base')) {
+      if (race && st === 0 && bar === 0 && sec.energy >= 0.75 && this.sec !== 0) I.cymbal(e, t, 0.7);
+      if (race && st === 0 && sec.riser === 'section' && bar === 0) I.riser(e, t, sec.chords.length * bd, 0.8);
+      if (race && st === 0 && sec.riser === 'last2' && bar === sec.chords.length - 2) I.riser(e, t, 2 * bd, 0.8);
+    }
 
     // ---- drums ----
     const pat = race ? s.drums[sec.drums] : undefined;
@@ -197,28 +240,28 @@ export class Music {
       // build sections end in a snare roll
       const building = sec.riser && sec.drums === 'build';
       const rollBar = building && (lastBar || (sec.chords.length >= 4 && bar === sec.chords.length - 2));
-      if (on(pat.kick)) {
+      if (on(pat.kick) && L('base')) {
         I.kick(e, t, 1);
         e.pump(t, s.sidechain * (0.6 + 0.4 * I0), sd * 3.2);
       }
       if (rollBar) {
         const every = lastBar ? (st >= 8 ? 1 : 2) : 4;
-        if (st % every === 0) I.snare(e, t, 0.3 + 0.6 * ((bar * 16 + st) / (sec.chords.length * 16)), 0.15);
-      } else if (I0 > 0.12) {
+        if (st % every === 0 && L('base')) I.snare(e, t, 0.3 + 0.6 * ((bar * 16 + st) / (sec.chords.length * 16)), 0.15);
+      } else if (I0 > 0.12 && L('drive')) {
         if (on(pat.snare)) I.snare(e, t, 0.9);
         if (on(pat.clap)) I.clap(e, t, 0.9);
       }
-      if (I0 > 0.28 && !rollBar) {
+      if (I0 > 0.28 && !rollBar && L('drive')) {
         if (on(pat.hat)) I.hat(e, t, (st % 4 === 0 ? 0.9 : 0.6) * (0.85 + Math.random() * 0.3), false, st % 2 ? 0.25 : -0.25);
       }
-      if (I0 > 0.5 && on(pat.open)) I.hat(e, t, 0.7, true, 0.3);
+      if (I0 > 0.5 && on(pat.open) && L('drive')) I.hat(e, t, 0.7, true, 0.3);
       // rock: crash on the one in the chorus every other bar
-      if (s.id === 'rock' && sec.drums === 'chorus' && st === 0 && bar % 2 === 0 && bar > 0 && I0 > 0.4) I.cymbal(e, t, 0.45);
+      if (s.id === 'rock' && sec.drums === 'chorus' && st === 0 && bar % 2 === 0 && bar > 0 && I0 > 0.4 && L('drive')) I.cymbal(e, t, 0.45);
       // pre-drop gap: EDM build stops dead for the last beat
     }
 
     // ---- bass ----
-    if (sec.bass !== 'none' && (!race || I0 > 0.05)) {
+    if (sec.bass !== 'none' && (!race || I0 > 0.05) && L('base')) {
       const p = s.bassPat[sec.bass];
       const c = p[st];
       if (c !== '.') {
@@ -234,7 +277,7 @@ export class Music {
     // ---- comping ----
     const gate = (x: string) => x[st] === 'x';
     const pcRoot = 40 + ((bassMidi(s.key, root) - 40) % 12 + 12) % 12; // power chords sit around E2..D#3
-    switch (sec.comp) {
+    if (L('base')) switch (sec.comp) {
       case 'pad':
         if (st === 0) I.pad(e, t, chord, bd * 0.98, race ? 0.9 : 0.8, race ? 1600 + 2600 * energy : 1300);
         break;
@@ -260,7 +303,7 @@ export class Music {
     }
 
     // ---- arpeggio (16ths in the race, 8ths in the calm loop) ----
-    if (sec.arp && (race || st % 2 === 0)) {
+    if (sec.arp && (race || st % 2 === 0) && L('base')) {
       const tones = [...chord, ...chord.map((m) => m + 12)];
       const order = [0, 1, 2, 3, 4, 3, 2, 1];
       const idx = order[(race ? st : st >> 1) % 8] % tones.length;
@@ -270,7 +313,7 @@ export class Music {
     }
 
     // ---- melody ----
-    if (sec.melody && race && I0 > 0.3) {
+    if (sec.melody && race && I0 > 0.3 && L('lead')) {
       const mbar: Note[] = sec.melody[bar % sec.melody.length];
       const oct = sec.melodyOctave ?? (s.id === 'rock' ? -1 : 0);
       for (const [nst, deg, len] of mbar) {

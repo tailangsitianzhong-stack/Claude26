@@ -4,6 +4,8 @@ import { Ride, RideState } from './ride';
 import { GhostVoices, GhostSound } from './ghostvoices';
 import { HazardSfx, CarSound } from './hazardsfx';
 import { STYLES, STYLE_IDS } from './songs';
+import { bake, Baked, BakedPlayer } from './bake';
+import { loadBaked, saveBaked } from './bakecache';
 
 export type { StyleId, AudioSettings, RideState, GhostSound, CarSound };
 export { STYLES, STYLE_IDS };
@@ -22,6 +24,10 @@ export class Sfx {
   private ride!: Ride;
   private ghostV!: GhostVoices;
   private hz!: HazardSfx;
+  private player!: BakedPlayer;
+  private bakeId = 0;
+  private baked: Baked | null = null;
+  private baking: StyleId | null = null;
   private timer = 0;
   readonly settings: AudioSettings = loadSettings();
   private scene: Scene = 'menu';
@@ -36,6 +42,7 @@ export class Sfx {
     const ctx = (this.ctx = new AC({ latencyHint: 'interactive' }));
     this.e = new Engine(ctx, this.settings);
     this.music = new Music(this.e, this.settings.style);
+    this.player = new BakedPlayer(this.e);
     this.ride = new Ride(this.e);
     this.ride.start(ctx.currentTime);
     this.ghostV = new GhostVoices(this.e);
@@ -44,6 +51,34 @@ export class Sfx {
     const tick = () => { if (ctx.state === 'running') this.music.scheduleUntil(ctx.currentTime + 0.15, ctx.currentTime); };
     this.timer = window.setInterval(tick, 25);
     tick();
+    if (this.baked?.style === this.settings.style) this.music.setBaked(this.baked, this.player);
+    else this.prebake();
+  }
+
+  /**
+   * Get the race song of the current style ready as pre-rendered audio (from the device's cache, or rendered in the
+   * background - no sound context needed, so the page can start this at load). Until it is ready the live synth plays;
+   * `?nobake` turns this off, for comparing.
+   */
+  prebake(): void {
+    if (new URLSearchParams(location.search).has('nobake')) return;
+    const style = this.settings.style;
+    if (this.baking === style || this.baked?.style === style) return;
+    this.baking = style;
+    const id = ++this.bakeId;
+    void (async () => {
+      try {
+        let b = await loadBaked(style);
+        if (!b) {
+          await new Promise((r) => setTimeout(r, 1200)); // not cached: let the page settle before the heavy render
+          if (id !== this.bakeId) return;
+          b = await bake(style); void saveBaked(b);
+        }
+        if (id !== this.bakeId) return;
+        this.baked = b; this.baking = null;
+        if (this.ctx) this.music.setBaked(b, this.player);
+      } catch { if (id === this.bakeId) this.baking = null; /* keep playing live */ }
+    })();
   }
 
   private get t(): number { return this.ctx ? this.ctx.currentTime : 0; }
@@ -54,6 +89,8 @@ export class Sfx {
   setStyle(id: StyleId): void {
     this.settings.style = id; this.apply();
     if (this.ctx) this.music.setStyle(id, this.t + 0.05);
+    if (this.baked && this.baked.style !== id) this.baked = null;
+    this.prebake();
   }
   private apply(): void {
     saveSettings(this.settings);

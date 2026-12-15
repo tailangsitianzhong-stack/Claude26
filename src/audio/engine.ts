@@ -41,15 +41,16 @@ export class Engine {
   /** soft-clip curve for guitars */
   readonly driveCurve: Float32Array;
 
-  constructor(readonly ctx: Ctx, settings: AudioSettings) {
+  /** `bake`: render the music for later playback: no master compressor (the live mix has one) and unity music gain. */
+  constructor(readonly ctx: Ctx, settings: AudioSettings, opts: { bake?: boolean } = {}) {
     const c = ctx;
     const comp = c.createDynamicsCompressor();
     comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.2;
     this.master = c.createGain();
     this.master.gain.value = settings.muted ? 0 : 1;
-    this.master.connect(comp).connect(c.destination);
+    if (opts.bake) this.master.connect(c.destination); else this.master.connect(comp).connect(c.destination);
 
-    this.musicGain = c.createGain(); this.musicGain.gain.value = settings.music * 0.55;
+    this.musicGain = c.createGain(); this.musicGain.gain.value = opts.bake ? 1 : settings.music * 0.55;
     this.musicGain.connect(this.master);
     this.duck = c.createGain(); this.duck.connect(this.musicGain);
     this.musicFilter = c.createBiquadFilter(); this.musicFilter.type = 'lowpass'; this.musicFilter.frequency.value = 18000; this.musicFilter.Q.value = 0.7;
