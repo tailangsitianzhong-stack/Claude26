@@ -14,7 +14,7 @@ export const tuning = {
   jumpSpeed: 6,
 };
 
-export type CrashReason = 'turn' | 'offroad' | 'obstacle' | 'pit' | 'wall' | 'tree' | 'car';
+export type CrashReason = 'turn' | 'offroad' | 'obstacle' | 'pit' | 'wall' | 'tree' | 'car' | 'boulder';
 const EDGE_SLOW = 5.0;   // grass starts here
 const EDGE_CRASH = 9.0;  // ditch
 const RIDER_R = 0.35;
@@ -70,7 +70,7 @@ export class Player {
     const blocked = (x: number) => {
       if (c.featureHeight(x, 0) !== 0 || c.featureHeight(x + 6, 0) < 0) return true;
       const idx = Math.floor(x / CHUNK_LEN);
-      return [idx, idx + 1].some((i) => c.chunkInfo(i).features.some((f) => ((f.type === 'log' || f.type === 'rock') && Math.abs(f.s - x) < 5) || (f.type === 'tree' && Math.abs(f.s - x) < 8)));
+      return [idx, idx + 1].some((i) => c.chunkInfo(i).features.some((f) => ((f.type === 'log' || f.type === 'rock') && Math.abs(f.s - x) < 5) || ((f.type === 'tree' || f.type === 'boulder') && Math.abs(f.s - x) < 8)));
     };
     while (s > 0 && blocked(s)) s -= 2;
     this.v = 6;
@@ -81,7 +81,7 @@ export class Player {
   /** Height of the feet above the ground right now. */
   get h(): number { return this.y - this.course.groundY(this.s, this.d); }
 
-  /** Hit by something outside the player's own physics (falling tree, car). */
+  /** Hit by something outside the player's own physics (falling tree, car, boulder). */
   hit(reason: CrashReason): void { this.die(reason); }
 
   private die(reason: CrashReason): void {

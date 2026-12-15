@@ -1,4 +1,4 @@
-import { Course, Feature, CHUNK_LEN, CAR_AHEAD } from './course';
+import { Course, Feature, CHUNK_LEN, CAR_AHEAD, ROAD_HALF } from './course';
 
 /**
  * Moving hazards: roadside trees that topple across the road as you come, and oncoming cars.
@@ -16,6 +16,34 @@ export const TREE = {
   trunkR: 0.32, crownR: 0.95,           // drawn size
   hitTrunk: 0.2, hitCrown: 0.6, hitRider: 0.25, // collision size: tighter than the drawing, so near misses are not deaths
 };
+/** Rockfall: a boulder waits beside the road, then rolls across it. */
+export const BOULDER = {
+  speed: 5,        // m/s sideways
+  startOff: 6,     // m beyond the road edge where it waits and starts
+  endOff: 14,      // m beyond the road edge where it is gone
+  hitK: 0.8,       // collision radius = hitK * radius + TREE.hitRider (tighter than the drawing, like the tree)
+  clear: 0.3,      // m the rider's feet must be above the top to clear it
+};
+/** Lateral position of a boulder at time t after it started rolling. */
+export function boulderX(f: Feature, t: number): number {
+  const dir = f.d1 >= 0 ? 1 : -1;
+  return -dir * (ROAD_HALF + BOULDER.startOff) + dir * BOULDER.speed * Math.max(0, t);
+}
+/** Seconds from start to leaving the area (it has rolled `startOff + 2*ROAD_HALF + endOff`). */
+export const boulderDuration = (): number => (BOULDER.startOff + 2 * ROAD_HALF + BOULDER.endOff) / BOULDER.speed;
+/** Time a steady rider needs after the trigger: the boulder is then at lateral spot f.d0. */
+export function boulderLead(f: Feature): number {
+  const dir = f.d1 >= 0 ? 1 : -1;
+  return ((f.d0 + dir * (ROAD_HALF + BOULDER.startOff)) * dir) / BOULDER.speed;
+}
+/** Where the rider has to be triggered from: the boulder reaches its spot as a steady rider arrives. */
+export function boulderTriggerDist(f: Feature, v: number): number { return Math.max(4, v) * boulderLead(f); }
+/** Is a rider at (s, d), feet h above the ground, hit by boulder f at lateral position bx? */
+export function boulderHits(f: Feature, bx: number, s: number, d: number, h: number): boolean {
+  const r = BOULDER.hitK * f.len + TREE.hitRider;
+  return Math.hypot(s - f.s, d - bx) < r && h < 2 * f.len - BOULDER.clear;
+}
+
 export const CAR = { halfLen: 2.1, halfW: 0.9, height: 1.45, range: 40 };
 const RIDER_R = 0.35, RIDER_H = 1.8;
 
@@ -58,15 +86,18 @@ export function carD(course: Course, f: Feature, s: number): number {
 }
 
 export interface TreeState { f: Feature; t: number; landed: boolean }
+export interface BoulderState { f: Feature; t: number; passed: boolean }
 export interface CarState { id: number; f: Feature; s: number; d: number; honked: boolean; passed: boolean }
 export type HazardEvent =
   | { type: 'treeWarn'; f: Feature } | { type: 'treeFall'; f: Feature } | { type: 'treeLand'; f: Feature }
+  | { type: 'boulderStart'; f: Feature } | { type: 'boulderPass'; f: Feature; x: number }
   | { type: 'carSpawn'; car: CarState } | { type: 'horn'; car: CarState } | { type: 'carPass'; car: CarState };
 
 export interface RiderLike { s: number; d: number; v: number; h: number; alive: boolean }
 
 export class Hazards {
   readonly trees = new Map<number, TreeState>();   // by s (unique per course)
+  readonly boulders = new Map<number, BoulderState>(); // by s
   readonly cars: CarState[] = [];
   private triggeredCars = new Set<number>();
   private extra: Feature[] = [];
@@ -80,7 +111,7 @@ export class Hazards {
   private features(sFrom: number, sTo: number): Feature[] {
     const out: Feature[] = [];
     for (let i = Math.max(0, Math.floor(sFrom / CHUNK_LEN)); i <= Math.floor(sTo / CHUNK_LEN); i++) {
-      for (const f of this.course.chunkInfo(i).features) if (f.type === 'tree' || f.type === 'car') out.push(f);
+      for (const f of this.course.chunkInfo(i).features) if (f.type === 'tree' || f.type === 'car' || f.type === 'boulder') out.push(f);
     }
     for (const f of this.extra) if (f.s >= sFrom && f.s <= sTo) out.push(f);
     return out;
@@ -94,13 +125,21 @@ export class Hazards {
     });
   }
 
+  /** Boulders near s: waiting (t < 0), rolling or gone past (for drawing). */
+  bouldersNear(sFrom: number, sTo: number): { f: Feature; x: number; t: number }[] {
+    return this.features(sFrom, sTo).filter((f) => f.type === 'boulder').map((f) => {
+      const st = this.boulders.get(f.s);
+      return { f, x: boulderX(f, st ? st.t : 0), t: st ? st.t : -1 };
+    });
+  }
+
   /**
    * Advance by dt for a rider. Returns what happened (for sound) and the crash, if the rider was hit.
    * `collide` = false after the finish line (cars and trees are then only scenery).
    */
-  update(dt: number, r: RiderLike, collide = true): { events: HazardEvent[]; hit: 'tree' | 'car' | null } {
+  update(dt: number, r: RiderLike, collide = true): { events: HazardEvent[]; hit: 'tree' | 'car' | 'boulder' | null } {
     const events: HazardEvent[] = [];
-    let hit: 'tree' | 'car' | null = null;
+    let hit: 'tree' | 'car' | 'boulder' | null = null;
     const course = this.course;
     for (const f of this.features(r.s - 40, r.s + CAR_AHEAD + 60)) {
       if (f.type === 'tree') {
@@ -117,6 +156,19 @@ export class Hazards {
           if (!st.landed && st.t >= TREE.warn + TREE.fall) { st.landed = true; events.push({ type: 'treeLand', f }); }
         }
         if (collide && r.alive && !hit && treeHits(f, st ? treeAngle(st.t) : 0, r.s, r.d, r.h)) hit = 'tree';
+      } else if (f.type === 'boulder') {
+        let st = this.boulders.get(f.s);
+        if (!st && r.alive && f.s - r.s > 0 && f.s - r.s < boulderTriggerDist(f, r.v)) {
+          st = { f, t: 0, passed: false };
+          this.boulders.set(f.s, st);
+          events.push({ type: 'boulderStart', f });
+        }
+        if (st) {
+          st.t += dt;
+          const bx = boulderX(f, st.t);
+          if (!st.passed && r.s >= f.s) { st.passed = true; events.push({ type: 'boulderPass', f, x: bx - r.d }); }
+          if (collide && r.alive && !hit && st.t < boulderDuration() && boulderHits(f, bx, r.s, r.d, r.h)) hit = 'boulder';
+        }
       } else if (f.type === 'car' && !this.triggeredCars.has(f.s) && r.s >= f.s && r.s < f.s + 60) {
         this.triggeredCars.add(f.s);
         const s = f.s + CAR_AHEAD;
@@ -138,6 +190,7 @@ export class Hazards {
     }
     // forget trees far behind
     for (const [k, st] of this.trees) if (st.f.s < r.s - 300) this.trees.delete(k);
+    for (const [k, st] of this.boulders) if (st.f.s < r.s - 300) this.boulders.delete(k);
     return { events, hit };
   }
 

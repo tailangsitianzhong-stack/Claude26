@@ -69,7 +69,7 @@ app.innerHTML = `
     <button data-fx="fall">落下</button><button data-fx="nice">ナイス</button><button data-fx="beep">ピッ</button><button data-fx="go">GO</button>
   </fieldset>
   <fieldset><legend>お邪魔ギミック</legend>
-    <button data-fx="tree">倒れる木</button><button data-fx="car">対向車が通過</button><button data-fx="horn">クラクション</button>
+    <button data-fx="tree">倒れる木</button><button data-fx="car">対向車が通過</button><button data-fx="horn">クラクション</button><button data-fx="boulder">落石</button>
   </fieldset>
   <fieldset><legend>音量</legend>
     <label><span>BGM</span><input id="mv" type="range" min="0" max="100" value="70" /></label>
@@ -168,6 +168,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-fx]')) b.onc
     case 'go': ride.count(t, 0); break;
     case 'tree': hz.treeWarn(t, 1); hz.treeFall(t + 0.6, 1); hz.treeLand(t + 1.6, 1); break;
     case 'car': carT = 0; break;
+    case 'boulder': hz.boulderRoll(t, 1); hz.boulderPass(t + 1.9, 1); break;
     case 'horn': hz.horn(t, 1); break;
   }
 };

@@ -114,5 +114,33 @@ export class HazardSfx {
     for (let k = 0; k < 8; k++) this.burst(t + Math.random() * 0.4, 'bandpass', 1500 + Math.random() * 3000, 900, 0.05, 0.3 * vol, 3);
   }
 
+  /** A boulder breaks loose: a rumble that swells, with heavy bumps as it tumbles down. */
+  boulderRoll(t: number, vol: number): void {
+    const c = this.e.ctx, n = c.createBufferSource(); n.buffer = this.e.white;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(140, t); lp.frequency.linearRampToValueAtTime(380, t + 1.6); lp.Q.value = 1.2;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(1.1 * vol, t + 1.3); g.gain.setTargetAtTime(0.0001, t + 1.7, 0.25);
+    n.connect(lp).connect(g).connect(this.e.sfx); n.start(t, Math.random() * 1.5); n.stop(t + 2.6);
+    for (let k = 0; k < 9; k++) {
+      const at = t + 0.08 + k * 0.17 + Math.random() * 0.06, o = c.createOscillator(), og = c.createGain();
+      o.frequency.setValueAtTime(70 + Math.random() * 30, at); o.frequency.exponentialRampToValueAtTime(32, at + 0.14);
+      og.gain.setValueAtTime((0.25 + k * 0.05) * vol, at); og.gain.exponentialRampToValueAtTime(0.001, at + 0.16);
+      o.connect(og).connect(this.e.sfx); o.start(at); o.stop(at + 0.2);
+    }
+  }
+
+  /** The boulder goes by: a heavy rushing pass and one last thud. */
+  boulderPass(t: number, vol: number): void {
+    const c = this.e.ctx, n = c.createBufferSource(); n.buffer = this.e.white;
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.8;
+    bp.frequency.setValueAtTime(320, t); bp.frequency.exponentialRampToValueAtTime(110, t + 0.6);
+    const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.9 * vol, t + 0.08); g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+    n.connect(bp).connect(g).connect(this.e.sfx); n.start(t, Math.random()); n.stop(t + 0.7);
+    const o = c.createOscillator(), og = c.createGain();
+    o.frequency.setValueAtTime(60, t); o.frequency.exponentialRampToValueAtTime(30, t + 0.3);
+    og.gain.setValueAtTime(0.6 * vol, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    o.connect(og).connect(this.e.sfx); o.start(t); o.stop(t + 0.35);
+  }
+
   stop(t: number): void { this.cars(t, []); }
 }

@@ -127,9 +127,10 @@ function newRun(seed: number | null): void {
   hazards = new Hazards(course);
   hazardView.clear();
   carDist.clear();
-  // debug: ?hz=tree / ?hz=car puts one right ahead of the start
+  // debug: ?hz=tree / ?hz=car / ?hz=boulder puts one right ahead of the start
   const hz = params.get('hz'), s0 = player.s;
   if (hz === 'tree') hazards.inject({ type: 'tree', s: s0 + 75, len: 6.6, d0: ROAD_HALF + 1.6, d1: ROAD_HALF + 1.6 - 6.6 });
+  if (hz === 'boulder') hazards.inject({ type: 'boulder', s: s0 + 70, len: 0.8, d0: 0.3, d1: 1 });
   if (hz === 'car') hazards.inject({ type: 'car', s: s0 + 10, len: 11, d0: 0.6, d1: 0.6 });
 }
 
@@ -364,6 +365,7 @@ const REASON: Record<CrashReason, string> = {
   wall: '段差に激突した',
   tree: '倒れてきた木にぶつかった',
   car: '車とぶつかった',
+  boulder: '落石にぶつかった',
 };
 
 function resize() {
@@ -406,7 +408,7 @@ function hintWanted(): boolean {
   if (runTime < 7) return true;
   for (const i of [Math.floor(player.s / 48), Math.floor(player.s / 48) + 1]) {
     for (const f of course.chunkInfo(i).features) {
-      if (f.type !== 'car' && f.s > player.s && f.s - player.s < 40) return true;
+      if (f.type !== 'car' && f.type !== 'boulder' && f.s > player.s && f.s - player.s < 40) return true;
     }
   }
   return false;
@@ -485,6 +487,8 @@ function frame(now: number) {
     if (hr.hit) player.hit(hr.hit);
     for (const ev of hr.events) {
       if (ev.type === 'horn') sfx.horn(ev.car.id);
+      else if (ev.type === 'boulderStart') sfx.boulder('roll', Math.max(0, Math.min(1, 1.25 - Math.abs(ev.f.s - player.s) / 90)));
+      else if (ev.type === 'boulderPass') { sfx.boulder('pass', Math.max(0.25, 1 - Math.abs(ev.x) / 6)); if (navigator.vibrate && Math.abs(ev.x) < 2.5) navigator.vibrate(25); }
       else if (ev.type === 'treeWarn' || ev.type === 'treeFall' || ev.type === 'treeLand') {
         const dist = Math.abs(ev.f.s - player.s);
         const vol = Math.max(0, Math.min(1, 1.25 - dist / 90));
