@@ -42,6 +42,44 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
+  pages-cf:
+    # Second home on Cloudflare Pages (https://downhill-ride.pages.dev). Main publishes the real site; running it by hand
+    # (workflow_dispatch) from another branch publishes an unlisted preview. Needs the Cloudflare token to be allowed
+    # to edit Pages; if it is not, only this job fails and the rest is unaffected.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+      PAGES_PROJECT: downhill-ride
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_TOKEN == 'true'
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --include=dev
+        if: env.HAS_TOKEN == 'true'
+      - run: npm run build
+        if: env.HAS_TOKEN == 'true'
+        env:
+          VITE_RELAY_URL: ${{ vars.RELAY_URL }}
+      - name: Create the Pages project (first time only)
+        if: env.HAS_TOKEN == 'true'
+        uses: cloudflare/wrangler-action@v3
+        continue-on-error: true
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create ${{ env.PAGES_PROJECT }} --production-branch=main
+      - name: Publish
+        if: env.HAS_TOKEN == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=${{ env.PAGES_PROJECT }} --branch=${{ github.ref_name }} --commit-dirty=true --commit-message=deploy
+
   relay:
     # Deploys the Cloudflare Worker relay. Runs only on main and only once the CLOUDFLARE_API_TOKEN secret exists.
     if: github.ref == 'refs/heads/main'
