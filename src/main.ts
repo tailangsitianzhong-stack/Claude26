@@ -14,6 +14,8 @@ import { Hazards } from './hazards';
 import { HazardView } from './hazardview';
 import { ROAD_HALF } from './course';
 import { FLAG_AIR, FLAG_ALIVE, GOAL_M, Result } from '../shared/protocol';
+import { Ranking } from './ranking';
+import { MIN_DIST, type Period } from '../shared/leaderboard';
 import { FOG_COLOR, makeGoalGate, makeMountains, makeSky } from './backdrop';
 
 const params = new URLSearchParams(location.search);
@@ -98,6 +100,13 @@ let results: Result[] = [];
 let overShownAt = 0;
 let best = Number(localStorage.getItem('dh_best') || 0);
 
+// solo ranking (needs the relay). Runs with debug course settings are not submitted.
+const ranking = new Ranking(relayBase);
+const rankable = !params.has('seed') && !params.has('start') && !params.has('hz');
+const MY_IDS_KEY = 'dh_myids';
+const myIds = new Set<number>((JSON.parse(localStorage.getItem(MY_IDS_KEY) || '[]') as number[]));
+const rememberId = (id: number) => { myIds.add(id); localStorage.setItem(MY_IDS_KEY, JSON.stringify([...myIds].slice(-60))); };
+
 const nameInput = $('nameInput') as HTMLInputElement;
 nameInput.value = localStorage.getItem('dh_name') || `rider${Math.floor(Math.random() * 900 + 100)}`;
 const myName = () => {
@@ -126,7 +135,7 @@ function newRun(seed: number | null): void {
 
 function setPhase(p: Phase): void {
   phase = p;
-  for (const id of ['title', 'lobby', 'wait', 'over', 'results']) show(id, false);
+  for (const id of ['title', 'lobby', 'wait', 'over', 'results', 'board']) show(id, false);
   show('count', p === 'count');
   const racing = mode === 'race' && (p === 'count' || p === 'play' || p === 'finished');
   show('race', racing);
@@ -143,6 +152,61 @@ function setPhase(p: Phase): void {
   if (p === 'play' && mode === 'solo') sfx.setScene('race');
   if (p === 'count') sfx.countdown(Math.max(0.5, (raceStart - performance.now()) / 1000));
   if (p === 'finished') sfx.goal();
+}
+
+// ---- ranking: submit at the end of a solo run, and the ranking screen ----
+let runSeq = 0;
+function submitRun(dist: number): void {
+  const seq = ++runSeq, el = $('rankLine');
+  if (dist < MIN_DIST) { el.textContent = `${MIN_DIST}m以上走るとランキングに載ります`; return; }
+  el.textContent = '順位を送信中…';
+  void ranking.submit(myName(), dist).then((r) => {
+    if (seq !== runSeq) return; // a newer run already replaced this screen
+    if (!r) { el.textContent = '順位を送信できませんでした'; return; }
+    rememberId(r.id);
+    el.textContent = `今週 ${r.weekRank}位 / 全期間 ${r.allRank}位`;
+  });
+}
+
+let boardFrom: 'title' | 'over' = 'title', boardPeriod: Period = 'week', boardReq = 0;
+function openBoard(from: 'title' | 'over'): void {
+  boardFrom = from;
+  show('title', false); show('over', false); show('hud', false); show('board');
+  void loadBoard(boardPeriod);
+}
+async function loadBoard(period: Period): Promise<void> {
+  boardPeriod = period;
+  $('tabWeek').classList.toggle('on', period === 'week');
+  $('tabAll').classList.toggle('on', period === 'all');
+  const list = $('boardList'), info = $('boardInfo'), req = ++boardReq;
+  const note = (t: string) => { list.replaceChildren(); const d = document.createElement('div'); d.className = 'empty'; d.textContent = t; list.append(d); };
+  if (!ranking.enabled) { info.textContent = ''; note('オンラインサーバが設定されていません'); return; }
+  info.textContent = ''; note('読み込み中…');
+  try {
+    const b = await ranking.board(period);
+    if (req !== boardReq) return;
+    const d = new Date(b.resetsAt);
+    info.textContent = period === 'week'
+      ? `${b.total}件 ・ ${d.getMonth() + 1}月${d.getDate()}日 0時にリセット`
+      : `${b.total}件 ・ 上位${b.rows.length}位まで表示`;
+    if (!b.rows.length) { note('まだ記録がありません。一番乗りになろう!'); return; }
+    list.replaceChildren(...b.rows.map((r, i) => {
+      const row = document.createElement('div');
+      row.className = 'row' + (i < 3 ? ' top' : '') + (myIds.has(r.id) ? ' mine' : '');
+      const rank = document.createElement('b'), name = document.createElement('span'), dist = document.createElement('span');
+      rank.textContent = String(i + 1); name.textContent = r.name; dist.textContent = `${r.dist} m`;
+      row.append(rank, name, dist);
+      return row;
+    }));
+    list.scrollTop = 0;
+  } catch {
+    if (req !== boardReq) return;
+    info.textContent = ''; note('読み込めませんでした。通信状況を確認してください');
+  }
+}
+function closeBoard(): void {
+  show('board', false);
+  if (boardFrom === 'over' && phase === 'dead') { show('over'); show('hud'); } else show('title');
 }
 
 function leaveOnline(): void {
@@ -245,14 +309,19 @@ function paintResults(): void {
 // ---------- buttons ----------
 const tap = (id: string, fn: () => void) => $(id).addEventListener('click', (e) => { e.stopPropagation(); fn(); });
 if (friendRoom) { $('btnFriend').textContent = `フレンド戦: ${friendRoom}`; show('btnFriend'); }
-tap('btnSolo', () => { wake(); mode = 'solo'; myName(); newRun(null); setPhase('play'); });
+tap('btnSolo', () => { wake(); mode = 'solo'; myName(); newRun(null); if (rankable) ranking.begin(); setPhase('play'); });
 tap('btnOnline', startMatchmaking);
 tap('btnFriend', () => { if (!relayBase) return alert('オンラインサーバが設定されていません'); wake(); joinRoom(friendRoom, 0, 'friend'); });
 tap('btnLobbyCancel', toTitle);
 tap('btnReady', () => net?.send({ t: 'ready' }));
 tap('btnWaitLeave', toTitle);
-tap('btnRetry', () => { newRun(null); setPhase('play'); });
+tap('btnRetry', () => { newRun(null); if (rankable) ranking.begin(); setPhase('play'); });
 tap('btnOverTitle', toTitle);
+tap('btnBoard', () => openBoard('title'));
+tap('btnOverBoard', () => openBoard('over'));
+tap('btnBoardBack', closeBoard);
+tap('tabWeek', () => void loadBoard('week'));
+tap('tabAll', () => void loadBoard('all'));
 tap('btnResTitle', toTitle);
 tap('btnAgain', () => {
   if (roomKind === 'friend' && net) { net.send({ t: 'ready' }); setPhase('room'); }
@@ -453,7 +522,9 @@ function frame(now: number) {
       $('why').textContent = player.crash ? REASON[player.crash] : '';
       $('score').textContent = String(dist);
       $('best').textContent = `ベスト ${best} m`;
+      $('rankLine').textContent = '';
       setPhase('dead');
+      if (rankable && ranking.enabled) submitRun(dist);
       overShownAt = now;
     }
   }

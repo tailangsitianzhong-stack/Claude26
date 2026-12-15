@@ -4,7 +4,10 @@ import {
   RACE_TIMEOUT_MS, Result, RiderState, ServerMsg,
 } from '../../shared/protocol';
 
-export interface Env { ROOMS: DurableObjectNamespace<Room>; LOBBY: DurableObjectNamespace<Lobby> }
+import { Leaderboard } from './leaderboard';
+export { Leaderboard };
+
+export interface Env { ROOMS: DurableObjectNamespace<Room>; LOBBY: DurableObjectNamespace<Lobby>; LEADERBOARD: DurableObjectNamespace<Leaderboard>; ADMIN_KEY?: string }
 
 interface Att { id: string; name: string; hello: boolean; ready: boolean; win: number; count: number }
 interface Race { phase: Phase; seed: number; startAt: number; expect: number; results: Result[] }
@@ -225,12 +228,32 @@ export class Lobby extends DurableObject<Env> {
   async webSocketError(ws: WebSocket): Promise<void> { await this.webSocketClose(ws); }
 }
 
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, x-admin-key', 'access-control-max-age': '86400' };
+
+/** Ranking API: browsers on other origins (the game on GitHub Pages) call it directly. */
+async function rank(req: Request, env: Env): Promise<Response> {
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  // read the body here and forward a fresh request: the storage object may answer without reading it,
+  // which the runtime treats as an error
+  let body: string | undefined;
+  if (req.method === 'POST') {
+    body = await req.text();
+    if (body.length > 1000) return new Response('too large', { status: 413, headers: CORS });
+  }
+  const fwd = new Request(req.url, { method: req.method, headers: req.headers, body });
+  const res = await env.LEADERBOARD.get(env.LEADERBOARD.idFromName('global')).fetch(fwd);
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
+  return out;
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     const m = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{1,32})$/);
     if (m) return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(req);
     if (url.pathname === '/lobby') return env.LOBBY.get(env.LOBBY.idFromName('global')).fetch(req);
+    if (url.pathname === '/rank' || url.pathname.startsWith('/rank/')) return rank(req, env);
     if (url.pathname === '/') return new Response('downhill relay ok', { headers: { 'content-type': 'text/plain' } });
     return new Response('not found', { status: 404 });
   },
