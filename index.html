@@ -73,6 +73,19 @@
     .list div { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
     .list .mine { color: #ffd2b8; font-weight: 800; }
     .score { font-size: 54px; font-weight: 900; line-height: 1.1; }
+    .rankline { font-size: 17px; font-weight: 800; color: #ffe08a; min-height: 1.4em; }
+    #board { justify-content: flex-start; padding-top: calc(18px + env(safe-area-inset-top)); padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+    .tabs { display: flex; gap: 8px; }
+    .tabs button { padding: 8px 18px; border-radius: 999px; border: 0; background: rgba(255,255,255,.18); color: #fff; font-weight: 800; font-size: 15px; }
+    .tabs button.on { background: #ff7a2f; }
+    #boardList { flex: 1 1 auto; min-height: 0; width: min(100%, 420px); overflow-y: auto; -webkit-overflow-scrolling: touch;
+      background: rgba(0,0,0,.28); border-radius: 12px; padding: 6px 12px; text-align: left; font-size: 15px; box-sizing: border-box; }
+    #boardList .row { display: grid; grid-template-columns: 2.6em 1fr auto; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+    #boardList .row b { opacity: .8; text-align: right; }
+    #boardList .row span:last-child { font-variant-numeric: tabular-nums; font-weight: 800; }
+    #boardList .row.mine { color: #ffd2b8; background: rgba(255,122,47,.22); border-radius: 6px; margin: 0 -6px; padding-left: 6px; padding-right: 6px; }
+    #boardList .row.top b { color: #ffe08a; opacity: 1; }
+    #boardList .empty { padding: 24px 0; text-align: center; opacity: .85; }
   </style>
 </head>
 <body>
@@ -101,6 +114,7 @@
     <button id="btnSolo" class="btn">ひとりで走る</button>
     <button id="btnOnline" class="btn alt">オンライン対戦</button>
     <button id="btnFriend" class="btn alt hidden"></button>
+    <button id="btnBoard" class="btn ghost">🏆 みんなのランキング</button>
     <div class="sound">
       <button id="btnStyle" class="btn ghost">BGM</button>
       <label>BGM <input id="volMusic" type="range" min="0" max="100" /></label>
@@ -129,8 +143,18 @@
     <p id="why"></p>
     <div class="score"><span id="score">0</span> m</div>
     <p id="best"></p>
+    <p id="rankLine" class="rankline"></p>
     <button id="btnRetry" class="btn">もう一度</button>
+    <button id="btnOverBoard" class="btn ghost">🏆 ランキングを見る</button>
     <button id="btnOverTitle" class="btn ghost">タイトルへ</button>
+  </div>
+
+  <div id="board" class="panel dim ui hidden">
+    <h2>🏆 ランキング</h2>
+    <div class="tabs"><button id="tabWeek" class="on">今週</button><button id="tabAll">全期間</button></div>
+    <p id="boardInfo"></p>
+    <div id="boardList"></div>
+    <button id="btnBoardBack" class="btn ghost">もどる</button>
   </div>
 
   <div id="results" class="panel dim ui hidden">
