@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkScore, cleanName, MAX_AVG_SPEED, MIN_DIST, NAME_MAX, weekEnd, weekIndex } from '../shared/leaderboard';
+import { checkScore, cleanName, MAX_AVG_SPEED, MIN_DIST, NAME_MAX, PID_RE, weekEnd, weekIndex } from '../shared/leaderboard';
 
 const jst = (y: number, m: number, d: number, h = 0, mi = 0) => Date.UTC(y, m - 1, d, h, mi) - 9 * 3600_000;
 
@@ -44,5 +44,13 @@ describe('score plausibility', () => {
   });
   it('rejects non-integers, tiny, negative and huge values', () => {
     for (const v of [1.5, NaN, Infinity, -5, 0, MIN_DIST - 1, 1e9, '500', null, undefined]) expect(checkScore(v, 3_600_000)).toBe('invalid');
+  });
+});
+
+describe('player id', () => {
+  it('accepts a random hex secret and nothing else', () => {
+    expect(PID_RE.test('a'.repeat(32))).toBe(true);
+    expect(PID_RE.test('0123456789abcdef'.repeat(4))).toBe(true);
+    for (const bad of ['', 'abc', 'A'.repeat(32), 'g'.repeat(32), 'a'.repeat(31), 'a'.repeat(65), 'legacy:石', ' ' + 'a'.repeat(32)]) expect(PID_RE.test(bad)).toBe(false);
   });
 });
