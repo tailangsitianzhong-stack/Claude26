@@ -19,15 +19,19 @@ const SAFE_START = 110;
 
 export interface CoursePoint { x: number; y: number; z: number; psi: number }
 
-export type FeatureType = 'log' | 'rock' | 'ramp' | 'pit' | 'tree' | 'car';
+export type FeatureType = 'log' | 'rock' | 'ramp' | 'pit' | 'tree' | 'car' | 'boulder';
 export interface Feature {
   type: FeatureType;
   s: number;      // start distance (ramp/pit: first row), or centre for log/rock/tree; car: where it is triggered
   len: number;    // along-road length (ramp/pit), thickness (log), radius (rock), trunk length (tree), speed (car)
-  d0: number; d1: number; // lateral extent (logs); rocks use d0 as centre; tree: base d0, tip d1; car: lane d0
+  d0: number; d1: number; // lateral extent (logs); rocks use d0 as centre; tree: base d0, tip d1; car: lane d0;
+                          // boulder: s = where it crosses the road, len = radius, d0 = lateral spot it reaches when a steady rider
+                          // arrives, d1 = rolling direction (+1 toward +d, -1 toward -d)
 }
 /** Roadside trees that fall across the road, and oncoming cars: none before these distances. */
 export const TREE_START = 260, CAR_START = 320;
+/** Rockfall: a boulder rolls across the road from the side. None before this distance. */
+export const BOULDER_START = 300;
 /** A car starts this far ahead of its trigger point and drives up the road toward the rider. */
 export const CAR_AHEAD = 230;
 type Pat = 'none' | 'log' | 'logfull' | 'rock' | 'ramp' | 'pit' | 'combo';
@@ -54,7 +58,7 @@ export function spacingOk(a: { type: string; s: number; len: number; full?: bool
 
 /** Feature -> what spacingOk needs. */
 export function spacingOf(f: Feature): { type: string; s: number; len: number; full: boolean } {
-  return { type: f.type, s: f.s, len: f.len, full: f.type === 'log' && f.d1 - f.d0 >= 2 * FEATURE_FULL - 0.01 };
+  return { type: f.type === 'boulder' ? 'tree' : f.type, s: f.s, len: f.len, full: f.type === 'log' && f.d1 - f.d0 >= 2 * FEATURE_FULL - 0.01 };
 }
 
 export enum Kind { None = 0, Ramp = 1, Pit = 2 }
@@ -280,6 +284,24 @@ export class Course {
     }
     const car = this.carFor(idx);
     if (car) features.push(car);
+    this.boulderFor(idx, s0, features);
+  }
+
+  /**
+   * Rockfall. Only in a chunk that is otherwise empty (no main pattern, no light slot, no tree), never in a
+   * ramp's landing zone, and in rows 10..13 so the next chunk's first hazard is >= 24 m behind it. It follows
+   * the same gap rules as a tree. Like a tree it is a dodge or a jump, never a forced hit.
+   */
+  private boulderFor(idx: number, s0: number, features: Feature[]): void {
+    const pl = this.plan(idx);
+    if (pl.pat !== 'none' || pl.light2 !== 'none' || features.some((f) => f.type !== 'car')) return;
+    if (idx > 0 && LONG_HEAVY.has(this.plan(idx - 1).pat)) return;
+    const rng = mulberry32(this.seed * 9161 + idx * 2477 + 5);
+    const roll = rng(), row = rng(), where = rng(), dirRoll = rng(), size = rng();
+    const bs = s0 + (10 + Math.floor(row * 4)) * STEP + 1;
+    if (bs < BOULDER_START || roll >= Math.min(0.4, 0.2 + s0 / 10000)) return;
+    if ((this.goal !== null && bs >= this.goal - 40) || this.nearCarMeeting(bs)) return;
+    features.push({ type: 'boulder', s: bs, len: 0.6 + size * 0.3, d0: (where - 0.5) * 1.6, d1: dirRoll < 0.5 ? -1 : 1 });
   }
 
   /** Extra height from ramps/pits at distance s (interpolated between rows, exactly like the mesh). */

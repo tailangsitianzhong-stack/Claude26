@@ -95,6 +95,12 @@ export class Sfx {
     else this.hz.treeLand(this.t, vol);
   }
 
+  /** Rockfall sounds; vol from distance (0..1). */
+  boulder(stage: 'roll' | 'pass', vol: number): void {
+    if (!this.ctx || vol <= 0.01) return;
+    if (stage === 'roll') this.hz.boulderRoll(this.t, vol); else this.hz.boulderPass(this.t, vol);
+  }
+
   jump(v: number): void { if (this.ctx) this.ride.jump(this.t, v); }
   land(hard: number): void { if (this.ctx) this.ride.land(this.t, hard); }
   /** `respawn`: the race goes on after this (music resumes), otherwise the run is over. */

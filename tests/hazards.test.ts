@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { Course, Feature, CAR_AHEAD, ROAD_HALF } from '../src/course';
+import { Course, Feature, CAR_AHEAD, ROAD_HALF, BOULDER_START } from '../src/course';
 import { Player } from '../src/player';
-import { Hazards, TREE, CAR, treeAngle, treeHits, treeTriggerDist, carD } from '../src/hazards';
+import { Hazards, TREE, CAR, BOULDER, treeAngle, treeHits, treeTriggerDist, carD, boulderX, boulderLead, boulderHits, boulderDuration } from '../src/hazards';
 
 const DT = 1 / 60;
 const all = (c: Course, n = 300) => Array.from({ length: n }, (_, i) => c.chunkInfo(i).features).flat();
@@ -109,5 +109,75 @@ describe('oncoming cars', () => {
       expect(hit === 'car').toBe(crash);
       if (crash) expect(honk).toBe(true); else expect(pass).toBe(true);
     }
+  });
+});
+
+describe('rockfall', () => {
+  const c = new Course(21);
+  const boulder = (dir: 1 | -1, spot = 0, len = 0.75, s = 80): Feature => ({ type: 'boulder', s, len, d0: spot, d1: dir });
+  /** A rider at constant speed v and lateral position d (feet h above the ground) meets the boulder. */
+  function meet(f: Feature, v: number, d: number, h = 0) {
+    const hz = new Hazards(c); hz.inject(f);
+    let s = 0, hit: string | null = null, started = false, passX: number | null = null;
+    for (let t = 0; t < 12 && !hit && s < f.s + 20; t += DT) {
+      s += v * DT;
+      const r = hz.update(DT, { s, d, v, h, alive: true });
+      hit = r.hit;
+      for (const e of r.events) { if (e.type === 'boulderStart') started = true; if (e.type === 'boulderPass') passX = e.x; }
+    }
+    return { hit, started, passX };
+  }
+  it('rolls in from beside the road, across it, and out the other side', () => {
+    for (const dir of [-1, 1] as const) {
+      const f = boulder(dir);
+      expect(Math.abs(boulderX(f, 0))).toBeCloseTo(ROAD_HALF + BOULDER.startOff, 6);
+      expect(Math.sign(boulderX(f, 0))).toBe(-dir);
+      expect(Math.sign(boulderX(f, boulderDuration()))).toBe(dir);
+      expect(Math.abs(boulderX(f, boulderDuration()))).toBeGreaterThan(ROAD_HALF + 8);
+    }
+  });
+  it('is at its target spot when a steady rider arrives, whatever the speed', () => {
+    for (const v of [8, 14, 20, 26, 32]) for (const dir of [-1, 1] as const) {
+      const f = boulder(dir, 0.6 * dir);
+      expect(Math.abs((meet(f, v, 2.4).passX ?? 99) - (f.d0 - 2.4))).toBeLessThan(0.15); // lateral gap at the moment of passing
+      expect(boulderX(f, boulderLead(f))).toBeCloseTo(f.d0, 6);
+    }
+  });
+  it('hits a rider who stays in its path, at any speed', () => {
+    for (const v of [8, 14, 20, 26, 32]) for (const dir of [-1, 1] as const) {
+      const r = meet(boulder(dir, 0.5 * dir), v, 0);
+      expect(r.started).toBe(true);
+      expect(r.hit).toBe('boulder');
+    }
+  });
+  it('misses a rider who moves over to either side, or jumps it', () => {
+    for (const v of [8, 14, 20, 26, 32]) for (const dir of [-1, 1] as const) {
+      const f = boulder(dir, 0.7 * dir);
+      expect(meet(f, v, -2.4).hit).toBeNull();
+      expect(meet(f, v, 2.4).hit).toBeNull();
+      expect(meet(boulder(dir, 0, 0.6), v, 0, 1.0).hit).toBeNull(); // a small boulder can be jumped
+    }
+  });
+  it('has a tighter hit area than it looks, and only reaches as high as the boulder', () => {
+    const f = boulder(1, 0, 0.9);
+    expect(boulderHits(f, 0, f.s, 0, 0)).toBe(true);
+    expect(boulderHits(f, 0, f.s, 1.2, 0)).toBe(false);          // 1.2 m beside the centre
+    expect(boulderHits(f, 0, f.s + 1.2, 0, 0)).toBe(false);
+    expect(boulderHits(f, 0, f.s, 0, 1.6)).toBe(false);          // jumped high
+  });
+  it('appear on the course only where nothing else is close, and never near the goal', () => {
+    let n = 0;
+    for (const seed of [21, 77, 5, 1234]) {
+      const course = new Course(seed), fs = all(course, 500).filter((f) => f.type !== 'car');
+      for (const b of fs.filter((f) => f.type === 'boulder')) {
+        n++;
+        expect(b.s).toBeGreaterThanOrEqual(BOULDER_START);
+        expect(Math.abs(b.d0)).toBeLessThanOrEqual(0.8 + 1e-9);
+        for (const f of fs) if (f !== b) expect(Math.abs(f.s - b.s)).toBeGreaterThan(24);
+      }
+      const race = new Course(seed, 2000);
+      expect(all(race, 60).filter((f) => f.type === 'boulder').every((f) => f.s < 2000 - 40)).toBe(true);
+    }
+    expect(n).toBeGreaterThan(20);
   });
 });

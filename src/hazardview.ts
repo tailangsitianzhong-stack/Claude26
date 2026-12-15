@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { Course } from './course';
-import { Hazards, TREE, CAR } from './hazards';
+import { Course, ROAD_HALF } from './course';
+import { Hazards, TREE, CAR, BOULDER, boulderDuration } from './hazards';
 
 const matBark = new THREE.MeshLambertMaterial({ color: 0x5e3f28, flatShading: true });
 const matNeedles = new THREE.MeshLambertMaterial({ color: 0x2f5d33, flatShading: true });
@@ -9,6 +9,8 @@ const matGlass = new THREE.MeshLambertMaterial({ color: 0x1c2833, flatShading: t
 const matTyre = new THREE.MeshLambertMaterial({ color: 0x15171a, flatShading: true });
 const matLamp = new THREE.MeshBasicMaterial({ color: 0xfff6d8 });
 const matRear = new THREE.MeshBasicMaterial({ color: 0xff3020 });
+const matBoulder = new THREE.MeshLambertMaterial({ color: 0x827a6f, flatShading: true });
+const boulderGeo = new THREE.IcosahedronGeometry(1, 1);
 const CAR_COLORS = [0xd93a32, 0xf1f1ee, 0x2f6fd6, 0xf2c230, 0x2a2d33, 0x3d9a5a];
 
 /** Glow sprite for headlights (drawn additive, no light sources needed). */
@@ -63,11 +65,21 @@ function makeCar(color: number): THREE.Group {
   return g;
 }
 
+/** A rough boulder (unit radius; the spin pivot is its centre). */
+function makeBoulder(radius: number): THREE.Group {
+  const g = new THREE.Group();
+  const rock = new THREE.Mesh(boulderGeo, matBoulder);
+  rock.scale.set(radius * 1.04, radius * 0.96, radius);
+  g.add(rock);
+  return g;
+}
+
 /** Draws the moving hazards near the rider. */
 export class HazardView {
   readonly group = new THREE.Group();
   private trees = new Map<number, THREE.Group>();
   private cars = new Map<number, THREE.Group>();
+  private boulders = new Map<number, THREE.Group>();
 
   update(hz: Hazards, course: Course, origin: THREE.Vector3, riderS: number, now: number): void {
     // trees
@@ -89,6 +101,23 @@ export class HazardView {
     }
     for (const [k, m] of this.trees) if (!seen.has(k)) { this.group.remove(m); this.dispose(m); this.trees.delete(k); }
 
+    // boulders: waiting beside the road, then rolling across it
+    const rocks = new Set<number>();
+    for (const b of hz.bouldersNear(riderS - 60, riderS + 320)) {
+      if (b.t > boulderDuration()) continue; // gone
+      rocks.add(b.f.s);
+      let m = this.boulders.get(b.f.s);
+      if (!m) { m = makeBoulder(b.f.len); this.boulders.set(b.f.s, m); this.group.add(m); }
+      const c = course.sample(b.f.s), R = b.f.len;
+      const x0 = -(b.f.d1 >= 0 ? 1 : -1) * (ROAD_HALF + BOULDER.startOff);
+      const hop = b.t > 0 ? Math.abs(Math.sin(b.x * 1.7)) * 0.07 : 0; // small bounces as it rolls
+      m.position.set(c.x + Math.cos(c.psi) * b.x - origin.x, course.groundY(b.f.s, b.x) + R * 0.85 + hop - origin.y, c.z + Math.sin(c.psi) * b.x - origin.z);
+      m.rotation.order = 'YXZ';
+      m.rotation.y = -c.psi;
+      m.rotation.z = -(b.x - x0) / R + 0.6;                           // rolling: turns with the distance covered
+    }
+    for (const [k, m] of this.boulders) if (!rocks.has(k)) { this.group.remove(m); this.dispose(m); this.boulders.delete(k); }
+
     // cars
     const live = new Set<number>();
     for (const car of hz.cars) {
@@ -108,10 +137,10 @@ export class HazardView {
 
   private dispose(m: THREE.Object3D): void {
     m.traverse((o) => {
-      if (o instanceof THREE.Mesh) { o.geometry.dispose(); if (!([matBark, matNeedles, matNeedlesDark, matGlass, matTyre, matLamp, matRear] as THREE.Material[]).includes(o.material)) (o.material as THREE.Material).dispose(); }
+      if (o instanceof THREE.Mesh) { if (o.geometry !== boulderGeo) o.geometry.dispose(); if (!([matBark, matNeedles, matNeedlesDark, matGlass, matTyre, matLamp, matRear, matBoulder] as THREE.Material[]).includes(o.material)) (o.material as THREE.Material).dispose(); }
       if (o instanceof THREE.Sprite) o.material.dispose();
     });
   }
 
-  clear(): void { for (const m of [...this.trees.values(), ...this.cars.values()]) { this.group.remove(m); this.dispose(m); } this.trees.clear(); this.cars.clear(); }
+  clear(): void { for (const m of [...this.trees.values(), ...this.cars.values(), ...this.boulders.values()]) { this.group.remove(m); this.dispose(m); } this.trees.clear(); this.cars.clear(); this.boulders.clear(); }
 }
