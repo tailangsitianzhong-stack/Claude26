@@ -1,13 +1,22 @@
-import type { BoardResponse, Period, SubmitResult } from '../shared/leaderboard';
+import { PID_RE, type BoardResponse, type Period, type SubmitResult } from '../shared/leaderboard';
 
 /** Client for the solo ranking on the relay. Every call fails soft: the game never waits on it. */
 export class Ranking {
   /** REST base (https://…) taken from the relay's wss:// URL; '' when there is no relay. */
   readonly base: string;
+  /** This device's player id: a random secret that ties your runs to one ranking entry (no login). */
+  private readonly pid: string;
   private token: Promise<string | null> = Promise.resolve(null);
 
   constructor(relayUrl: string) {
     this.base = relayUrl.replace(/^ws(s?):/, 'http$1:').replace(/\/$/, '');
+    let pid = '';
+    try { pid = localStorage.getItem('dh_pid') ?? ''; } catch { /* storage blocked */ }
+    if (!PID_RE.test(pid)) {
+      pid = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+      try { localStorage.setItem('dh_pid', pid); } catch { /* the entry then lasts for this visit only */ }
+    }
+    this.pid = pid;
   }
 
   get enabled(): boolean { return this.base !== ''; }
@@ -37,7 +46,7 @@ export class Ranking {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const r = await this.call<SubmitResult | { ok: false; error: string }>('/rank/submit', {
-          method: 'POST', body: JSON.stringify({ token, name, dist }),
+          method: 'POST', body: JSON.stringify({ token, pid: this.pid, name, dist }),
         });
         if (r.ok) return r;
         if (r.error !== 'rate') return null; // rejected for good: retrying cannot help

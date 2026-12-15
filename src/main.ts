@@ -103,9 +103,11 @@ let best = Number(localStorage.getItem('dh_best') || 0);
 // solo ranking (needs the relay). Runs with debug course settings are not submitted.
 const ranking = new Ranking(relayBase);
 const rankable = !params.has('seed') && !params.has('start') && !params.has('hz');
-const MY_IDS_KEY = 'dh_myids';
-const myIds = new Set<number>((JSON.parse(localStorage.getItem(MY_IDS_KEY) || '[]') as number[]));
-const rememberId = (id: number) => { myIds.add(id); localStorage.setItem(MY_IDS_KEY, JSON.stringify([...myIds].slice(-60))); };
+// my entry in the ranking (one per player): its public id, to highlight the row
+let myId = Number(localStorage.getItem('dh_myid') || 0);
+const rememberId = (id: number) => { myId = id; localStorage.setItem('dh_myid', String(id)); };
+// what the last solo run scored, for the "post to X" button
+const lastRun = { dist: 0, weekRank: 0, allRank: 0 };
 
 const nameInput = $('nameInput') as HTMLInputElement;
 nameInput.value = localStorage.getItem('dh_name') || `rider${Math.floor(Math.random() * 900 + 100)}`;
@@ -159,14 +161,26 @@ function setPhase(p: Phase): void {
 let runSeq = 0;
 function submitRun(dist: number): void {
   const seq = ++runSeq, el = $('rankLine');
+  lastRun.dist = dist; lastRun.weekRank = 0; lastRun.allRank = 0;
   if (dist < MIN_DIST) { el.textContent = `${MIN_DIST}m以上走るとランキングに載ります`; return; }
   el.textContent = '順位を送信中…';
   void ranking.submit(myName(), dist).then((r) => {
     if (seq !== runSeq) return; // a newer run already replaced this screen
     if (!r) { el.textContent = '順位を送信できませんでした'; return; }
     rememberId(r.id);
-    el.textContent = `今週 ${r.weekRank}位 / 全期間 ${r.allRank}位`;
+    lastRun.weekRank = r.weekRank; lastRun.allRank = r.allRank;
+    const note = r.newAllBest ? '🎉 全期間ベスト更新!' : r.newWeekBest ? '🎉 今週ベスト更新!' : `あなたの今週ベスト ${r.weekBest} m`;
+    el.replaceChildren(`今週 ${r.weekRank}位 / 全期間 ${r.allRank}位`, document.createElement('br'), note);
   });
+}
+
+/** "Brag on X": opens X's post screen with the result filled in (the player can edit it before posting). */
+function shareToX(): void {
+  const lines = [`DOWNHILL RIDEで ${lastRun.dist}m 走った!🚴💨`];
+  if (lastRun.weekRank) lines.push(`今週 ${lastRun.weekRank}位 / 全期間 ${lastRun.allRank}位`);
+  lines.push('#DownhillRide');
+  const url = `https://x.com/intent/post?text=${encodeURIComponent(lines.join('\n'))}&url=${encodeURIComponent(location.origin + location.pathname)}`;
+  window.open(url, '_blank', 'noopener');
 }
 
 let boardFrom: 'title' | 'over' = 'title', boardPeriod: Period = 'week', boardReq = 0;
@@ -188,12 +202,12 @@ async function loadBoard(period: Period): Promise<void> {
     if (req !== boardReq) return;
     const d = new Date(b.resetsAt);
     info.textContent = period === 'week'
-      ? `${b.total}件 ・ ${d.getMonth() + 1}月${d.getDate()}日 0時にリセット`
-      : `${b.total}件 ・ 上位${b.rows.length}位まで表示`;
+      ? `${b.total}人 ・ 1人1件(ベスト記録)・ ${d.getMonth() + 1}月${d.getDate()}日 0時にリセット`
+      : `${b.total}人 ・ 1人1件(ベスト記録)・ 上位${b.rows.length}位まで`;
     if (!b.rows.length) { note('まだ記録がありません。一番乗りになろう!'); return; }
     list.replaceChildren(...b.rows.map((r, i) => {
       const row = document.createElement('div');
-      row.className = 'row' + (i < 3 ? ' top' : '') + (myIds.has(r.id) ? ' mine' : '');
+      row.className = 'row' + (i < 3 ? ' top' : '') + (r.id === myId ? ' mine' : '');
       const rank = document.createElement('b'), name = document.createElement('span'), dist = document.createElement('span');
       rank.textContent = String(i + 1); name.textContent = r.name; dist.textContent = `${r.dist} m`;
       row.append(rank, name, dist);
@@ -320,6 +334,7 @@ tap('btnRetry', () => { newRun(null); if (rankable) ranking.begin(); setPhase('p
 tap('btnOverTitle', toTitle);
 tap('btnBoard', () => openBoard('title'));
 tap('btnOverBoard', () => openBoard('over'));
+tap('btnShare', shareToX);
 tap('btnBoardBack', closeBoard);
 tap('tabWeek', () => void loadBoard('week'));
 tap('tabAll', () => void loadBoard('all'));
@@ -527,6 +542,7 @@ function frame(now: number) {
       $('score').textContent = String(dist);
       $('best').textContent = `ベスト ${best} m`;
       $('rankLine').textContent = '';
+      lastRun.dist = dist; lastRun.weekRank = 0; lastRun.allRank = 0;
       setPhase('dead');
       if (rankable && ranking.enabled) submitRun(dist);
       overShownAt = now;

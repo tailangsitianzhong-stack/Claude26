@@ -14,7 +14,15 @@ export const MAX_DIST = 100_000;
 export type Period = 'week' | 'all';
 export interface ScoreRow { id: number; name: string; dist: number; at: number }
 export interface BoardResponse { period: Period; rows: ScoreRow[]; total: number; resetsAt: number }
-export interface SubmitResult { ok: true; id: number; weekRank: number; allRank: number; weekTotal: number; allTotal: number }
+/** One entry per player: their best distance this week and all-time (names are the latest one they used). */
+export interface SubmitResult {
+  ok: true; id: number;
+  weekRank: number; allRank: number; weekTotal: number; allTotal: number;
+  weekBest: number; allBest: number;          // the player's recorded bests after this run
+  newWeekBest: boolean; newAllBest: boolean;  // did this run improve them?
+}
+/** A player is told apart by a random secret kept on their device (no login): 32..64 hex characters. */
+export const PID_RE = /^[0-9a-f]{32,64}$/;
 export type SubmitError = { ok: false; error: 'token' | 'invalid' | 'toofast' | 'rate' };
 
 const HOUR = 3600_000, DAY = 24 * HOUR, WEEK = 7 * DAY, JST = 9 * HOUR;
